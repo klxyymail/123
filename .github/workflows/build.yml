@@ -318,21 +318,23 @@ jobs:
       - name: 生成签名密钥库和 local.properties
         run: |
           cd "$GITHUB_WORKSPACE"
-          printf "MIIKlAIBAzCCCj4GCSqGSIb3DQEHAaCCCi8EggorMIIKJzCCBa4GCSqGSIb3DQEHAaCCBZ8EggWbMIIFlzCCBZMGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFAuqtTw2AC9TS2mwTD3hvXoOsnJJAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQB1Xch0tzSb6aUp7dX9ss6wSCBNB/yEFTYGBcMNYc0TupGDjAoJk8JphryA4b0/CWUD7F+IAZynFJEEeCOJpdZ7uooqfI1axJRYhats9aBc4h0VXR6Bnm19xyIjSAq1e/PMbBNyhxwq1ed/eEDqFGePOmXN82wqK8lZzIdOQf+BBwFvR/b41kt402so6KbsUMBP2CuJLAb43nhxV1x2WEW5CUCT98AvQOIMZDEa+7mc+cNve9o6HsARw4Ok00C3qRXyAIYbkf87EVXMaIRl5qN84ARW0vCFpJwRW+3SAV9xTKS1Bt1uhBejJUsvBM2CcG23xYA26XYPe7lbJT31bjAnLc7yy6EZ01QNXj+985khoHGwMleVS5p6F9tdK037Mi1slr+bAGqatkySWMvqshYnptT0mpW5v1R4pz6Q+m++5qfI5WVlYWWGQxno8iv6xyVmjoR7csQ4+LXXWeiR/xScwW1vDLFrBLRED0Fj4S76vTXIhgRbGIATBIAQzCQ5vkV9p6UfAD87pnubFs5UNF46sRN03lfHbQ/4TLjtu707YKXX0iZt4rLGCpC9HunyBa+6R6/lq6m859MZCKL2VtDkyg2Kloub1NUw6q/6moWz6TgiqGbPYvGrBAcyohvdz9PzFO+KEzM+GptAmpQ6DYQqEfcQs+" \
-            "ZwFdxbM1dgLNuq52GK2/K5gAd2m4fNA03dyzkUz8Y0UN/DJmXFxJ5AjqU4nXJhHzM3pU92L3bPfWij4BdJ0XHA2Tnt0rBlsYJP69knHtA/CYxhoHcaqRZhBDoGDw9NsVoCLdtKnKW/fqKs1XBrXPVN9jmRU7fKsXNyWja+X7VYHSGfRGNLjsupXvmC0jMboghRcrFM7yh6CWB1V/Tc0knB9jQybJq5KjOEfg3oQD0kdKNTsON7BN2lMqCRxjnlCzEk10JDMCcYoZcrIxiGO38cGl2mdyu827oAr9wfbB9fX0zMD4kB0ovJRZh3vz3ijzfHfSQoASqkkG+3ImXCAP0X+YB2yPWM7h6VNkEwkhfpNP/+7rtatiekqh4ya3cV5qium6VwuzHCUQ2Ti15sA/g4LJF9/iIgaJ0j2S2gbQl+I8sk2P+AC7lEcRsqCtHJ8m3HbK9XcjsxFLC5psjZsfkuaY5lxvGww0dwwGRi1vcxabl4cuQ9ZHyYr9LD4rqm+//UYtefTOc7N1Vx73O0WVRnYHuXCkmmGYfjf7v6p9EjvfbORFOX0vyZxruyXDOAw78nkpdRPTA0OOQmYdI0kY58ndlOiaZH1ZDCMRM/78P4Be0KtIMlTjycDLd0ctSuixsJ3GQWjT5dmpqOhjf6jr5Nv+EzQ32P+30ZxQNDKS4IY3iqyYnWXVWyDNo3NuTU5gyrAvwZJa5pFzWJr4dFE4i6AmUG5rxBAlYVYdlQJEqGaQ607vXmVrdM/VLfvoLaamaM1rWyXIG0Jduc4h8ZMYloxoav4NnW1xNj1abgPaumYxMgN2tT/0q/VvQVsjot7VYuUflSu3FEMt/Vta6T5I0Jqee9JLRIaYsdAlLZvq0jYqN0OtcOS3mYwlbeRq9nYn6qmJ" \
-            "pseT+SXku1ZWa8zZ4B19MKrBcMJ6pm8qSz3qcNNiINnv0tKf/vGNEJy2+XkX17MtK73HH7g7F8FUUkaGRO3XgnEKxChP1Impj6eo/DFAMBsGCSqGSIb3DQEJFDEOHgwAZgBvAG4AZwBtAGkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NTE4MTAwNzg5NTCCBHEGCSqGSIb3DQEHBqCCBGIwggReAgEAMIIEVwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBSkjkcsusQ4mkm95Te9W6Y6DG8KjQICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEP8GO4H/SJC2eOM72lts9/eAggPgUSbL6KA5MjvkJDdeBhS4awCvvYGoFTiXt2xZmo/oZaEjE1jrm+yhK8FJVkdjaY8btTkt0zjh0SPoL+KiyXOq7iDlVgLEthu8kdkdv5M87h7+Zh3IoCppWFk8uvTbx+nMGUnnAm8iWOd0Uuoy9YlEkjerVExqtVAfXwuWW398mLG0C4mT6SnLML2GWKDD9dLLe2ZA5yikNArCHW9kRbi0aMTCOfAC2z2i+vjYepcCdtSynVPIYtrhV9ytBeC1bs8det6ydFXH3gDISN5JVCUrN986yegIKj+jlk5TdsUqdDW/u54cslk1m3mcwusj35kTGawDLteWUEQStWELyi6ZN5IJFX+EvrZNfs2ehlJmULvRVtOqviHTs0CMarIc7XRB7ZS0U5tvgzmII5vb0ecw3nbFlrh6a7bTnE2xJNGq2X43LDIHrj9fptt4KEL6S4LUqrDJnBfpU92LJqfTZYEXbKQOcC0qA6Tm8jPWIF8wOwMgvh5S5oXxnqDXiiCBVx9d" \
-            "Hi1LtyHHM/YTQ9tci07S82Y1u8xGiKsiPmscz2yuBwQ02NNNvXnQJhJhrkIecNeaa94kPQWYWTbd1WKrGeXzqPMmlLWzrIut69Oe0KSXvu2tlo7cdgBAauUEycwS6Jkj6bs5goRRJ33fI6hCIkhkPib/vYi71gqdcQlTpy0wGidIjDtme0Gr9gtdQZFTamYthOBEO42du1yAT6IhCBb0kyXpgM0J7pqRmHAiw7PHd+0n+C9XWygUA4kIU1gTHuiHxU5NjOJ47VSbmmkHcQysWJtaHaBuaEs1/3gnWPl+uvEmYkKJI+4GnapYomotE4gK+DgnoL2j0KKplXXO3/WyxmfN0Vqcd6ApprmnCAhQguRCqHA2AphqDSQ8qQAAAKxk6QXxzVZ7NYE67eYc54/tHTv1SqAEK+gP/jYXw/ASOqsSbsgTxjOwsd3SdZEg2LKQWwfUW1dez3RIuqwbPOttzqc8y2/FhzfRaQ9v9zfcejXmVnoV6rhKAPeXNkqbnCM2UW3ajv8Vd5G+2kjHb83+c3XKC0THRnTXGYLlvRHoVo9rvGwEBXTFrkYRsSN9kSz85buTaTeFsZiPy6mqnPJiH/I/6SdrnPxQh1cnI51TsAzpJq7qRePxFF3kVQbWq60rfoGXcJTfDI5bTUqTYQYshPNAGAF8UQdxGm8EkZsBw0pOKg4KSbmvhsBjWTP7HWyM5IVMAKiscBPoLe5BFq2fAkrw3P4/ordzE0lFdL8DK+L7S8+bn6iv9wsDfgAtXKFWXKeYuxmsLmReIDSnGFlm3pASsnQP5+/klFTppVLvj6gwTTAxMA0GCWCGSAFlAwQCAQUABCBxv9R+y5zHflG+g/+iXpy/+Upihe8t3Fv8vPowGsL58AQUEaM9Xm1J7Uqtp1Ul" \
-            "PVyEN4vBZ+8CAicQ" \
-            | base64 -d > app/release.jks
-          keytool -list -keystore app/release.jks -storepass android123 2>&1 | head -5
+          # 现场生成 PKCS12 签名密钥（避免依赖外部 keystore）
+          keytool -genkeypair -v \
+            -keystore app/release.jks \
+            -storetype PKCS12 \
+            -alias tv -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass 123456 -keypass 123456 \
+            -dname "CN=FongMiTV, OU=Mod, O=Mod, L=NA, ST=NA, C=CN"
+          keytool -list -keystore app/release.jks -storepass 123456 2>&1 | head -6
           cat > local.properties <<EOF
           sdk.dir=$ANDROID_HOME
-          storeFile=release.jks
-          keyAlias=fongmi
-          storePassword=android123
-          keyPassword=android123
+          storeFile=app/release.jks
+          storePassword=123456
+          keyAlias=tv
+          keyPassword=123456
           EOF
           echo "local.properties written"
+
 
       - name: 从源码编译 APK
         run: |
