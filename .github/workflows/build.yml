@@ -11,6 +11,8 @@ name: Build FongMi TV 5.9.3 (cached AARs)
 #   4)签名校验补丁带容错：上游改了那行代码也不会让构建失败，只会警告模块可能不兼容。
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       tv_ref:
@@ -80,6 +82,7 @@ jobs:
       - name: Clone official FongMi TV source
         run: |
           REF="${{ inputs.tv_ref }}"
+          if [ -z "$REF" ]; then REF="fongmi"; fi
           git clone --depth 1 --branch "$REF" https://github.com/FongMi/TV.git /tmp/tv 2>/dev/null \
             || { git clone --filter=blob:none https://github.com/FongMi/TV.git /tmp/tv && git -C /tmp/tv checkout "$REF"; }
           echo "TV ref: $REF"
@@ -116,7 +119,9 @@ jobs:
 
       - name: Clone custom Media3 with TV playback APIs
         run: |
-          git clone --depth 1 --branch "${{ inputs.media_ref }}" https://github.com/Diaojiangjun/media.git /tmp/media
+          MREF="${{ inputs.media_ref }}"
+          if [ -z "$MREF" ]; then MREF="release-1.11.0-fongmi"; fi
+          git clone --depth 1 --branch "$MREF" https://github.com/Diaojiangjun/media.git /tmp/media
           echo "Media3 commit: $(git -C /tmp/media rev-parse HEAD)"
           for c in \
             libraries/common/src/main/java/androidx/media3/common/DecoderMode.java \
@@ -307,7 +312,9 @@ jobs:
       - name: Build APK from source
         run: |
           cd "$GITHUB_WORKSPACE"
-          TASK="assemble${{ inputs.build_type }}"
+          BT="${{ inputs.build_type }}"
+          if [ -z "$BT" ]; then BT="Release"; fi
+          TASK="assemble$BT"
           echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE)"
           ./gradlew "$TASK" --no-daemon --stacktrace || ./gradlew "$TASK" --no-daemon --stacktrace --refresh-dependencies
 
@@ -328,7 +335,7 @@ jobs:
           if-no-files-found: error
 
       - name: Create Release
-        if: ${{ inputs.create_release == 'true' }}
+        if: ${{ inputs.create_release == 'true' || github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
