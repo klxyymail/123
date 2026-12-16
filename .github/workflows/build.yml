@@ -1,0 +1,340 @@
+name: Build FongMi TV 5.9.3 (cached AARs)
+
+# One-click build that follows the official FongMi/TV source:
+#   - Stage 1: compile a FongMi-compatible custom Media3 into the 20 lib-*-release.aar
+#   - Stage 2: compile the official FongMi/TV source against those AARs
+#
+# To follow an official upgrade:
+#   1)点击 Run workflow。默认 tv_ref=fongmi（官方分支 HEAD，升级后即为新版本）。
+#   2)版本号从 app/build.gradle 自动读取，Release tag/title 自动带版本号。
+#   3)如果官方换了 Media3 播放 API，前置检查会给出提示，需用 media_ref 指向匹配的新 fork。
+#   4)签名校验补丁带容错：上游改了那行代码也不会让构建失败，只会警告模块可能不兼容。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tv_ref:
+        description: 'FongMi/TV 源码 ref（分支/tag/commit，默认 fongmi=官方最新）'
+        required: true
+        default: 'fongmi'
+        type: string
+      media_ref:
+        description: '定制 Media3 分支（官方换播放 API 时才需改）'
+        required: true
+        default: 'release-1.11.0-fongmi'
+        type: string
+      build_type:
+        description: 'Build type'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+      create_release:
+        description: 'Publish built APK to a GitHub Release'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/build-cache
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+          echo "sdk.dir=$ANDROID_HOME" > "$HOME/local.properties"
+
+      # ---------- Stage 2a (early): clone upstream TV source, detect version ----------
+      - name: Clone official FongMi TV source
+        run: |
+          REF="${{ inputs.tv_ref }}"
+          git clone --depth 1 --branch "$REF" https://github.com/FongMi/TV.git /tmp/tv 2>/dev/null \
+            || { git clone --filter=blob:none https://github.com/FongMi/TV.git /tmp/tv && git -C /tmp/tv checkout "$REF"; }
+          echo "TV ref: $REF"
+          echo "TV commit: $(git -C /tmp/tv rev-parse HEAD)"
+          git -C /tmp/tv log -1 --format='%ci %s'
+
+      - name: Detect version and check Media3 compatibility
+        run: |
+          python3 - <<'PY'
+          import re, os
+          s = open('/tmp/tv/app/build.gradle', encoding='utf-8').read()
+          v = re.search(r'versionName\s+["\']([^"\']+)["\']', s)
+          c = re.search(r'versionCode\s+(\d+)', s)
+          ver = v.group(1) if v else 'unknown'
+          code = c.group(1) if c else '0'
+          print('Detected upstream version: %s (versionCode %s)' % (ver, code))
+          # Show the media3 dependency lines so a version bump is visible at a glance
+          for line in s.splitlines():
+              if 'media3' in line.lower() or 'fongmi' in line.lower() and 'implementation' in line:
+                  print('  dep:', line.strip()[:160])
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write('TV_VERSION=%s\nTV_CODE=%s\n' % (ver, code))
+          PY
+          echo "Media3 fork ref: ${{ inputs.media_ref }}"
+          echo ">>> If upstream bumped Media3/playback APIs, set media_ref to a matching fork. <<<"
+
+      # ---------- Stage 1: custom Media3 AARs ----------
+      - name: Cache compiled Media3 AARs
+        id: aar-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/custom-aars
+          key: media3-aars-${{ runner.os }}-${{ inputs.media_ref }}-v1
+
+      - name: Clone custom Media3 with TV playback APIs
+        run: |
+          git clone --depth 1 --branch "${{ inputs.media_ref }}" https://github.com/Diaojiangjun/media.git /tmp/media
+          echo "Media3 commit: $(git -C /tmp/media rev-parse HEAD)"
+          for c in \
+            libraries/common/src/main/java/androidx/media3/common/DecoderMode.java \
+            libraries/common/src/main/java/androidx/media3/common/DiscMenuController.java \
+            libraries/common/src/main/java/androidx/media3/common/text/SubtitleContent.java \
+            libraries/mpvplayer/src/main/java/androidx/media3/mpvplayer/MpvPlayer.java; do
+            test -f "/tmp/media/$c" || { echo "ERROR: missing $c (Media3 fork does not match this TV version)"; exit 1; }
+            echo "OK $c"
+          done
+
+      - name: Patch PlayerView.getVideoBounds
+        run: |
+          python3 - <<'PY'
+          import base64
+          p = '/tmp/media/libraries/ui/src/main/java/androidx/media3/ui/PlayerView.java'
+          s = open(p, encoding='utf-8').read()
+          if 'getVideoBounds' in s:
+              print('already present')
+          else:
+              method = base64.b64decode('ICAvKiogUmV0dXJucyB0aGUgYm91bmRzIG9mIHRoZSB2aWRlbyBjb250ZW50IGluIHRoaXMgdmlldydzIGNvb3JkaW5hdGUgc3BhY2UuICovCiAgQFVuc3RhYmxlQXBpCiAgcHVibGljIFJlY3RGIGdldFZpZGVvQm91bmRzKCkgewogICAgUmVjdEYgYm91bmRzID0gbmV3IFJlY3RGKCk7CiAgICBATnVsbGFibGUgVmlldyB0YXJnZXQgPSBzdXJmYWNlVmlldyAhPSBudWxsID8gc3VyZmFjZVZpZXcgOiBjb250ZW50RnJhbWU7CiAgICBpZiAodGFyZ2V0ID09IG51bGwpIHsKICAgICAgYm91bmRzLnNldCgwLCAwLCBnZXRXaWR0aCgpLCBnZXRIZWlnaHQoKSk7CiAgICAgIHJldHVybiBib3VuZHM7CiAgICB9CiAgICBSZWN0IHJlY3QgPSBuZXcgUmVjdCgpOwogICAgcmVjdC5zZXQoMCwgMCwgdGFyZ2V0LmdldFdpZHRoKCksIHRhcmdldC5nZXRIZWlnaHQoKSk7CiAgICBvZmZzZXREZXNjZW5kYW50UmVjdFRvTXlDb29yZHModGFyZ2V0LCByZWN0KTsKICAgIGJvdW5kcy5zZXQocmVjdCk7CiAgICByZXR1cm4gYm91bmRzOwogIH0KCg==').decode('utf-8')
+              if 'import android.graphics.RectF;' not in s:
+                  s = s.replace('import android.graphics.Rect;',
+                                'import android.graphics.Rect;\nimport android.graphics.RectF;', 1)
+              anchors = ['  /** Returns the current video scale and pan transform. */',
+                         '  /** Returns the current video scale and pan transform */']
+              a = next((x for x in anchors if x in s), None)
+              if a:
+                  s = s.replace(a, method + a, 1)
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('Injected getVideoBounds')
+              else:
+                  print('WARN: getVideoBounds anchor not found; build may fail if TV needs it')
+          PY
+
+      - name: Replace MPVLib.java with full API matching runtime-mpv 1.1.2
+        run: |
+          MPV=/tmp/media/libraries/mpvplayer/src/main/java/is/xyz/mpv/MPVLib.java
+          echo "Replacing $MPV ($(wc -l < "$MPV") lines) with full 40-method version"
+          python3 - <<'PYX'
+          import base64
+          _d = (
+            'cGFja2FnZSBpcy54eXoubXB2OwoKaW1wb3J0IGFuZHJvaWQuY29udGVudC5Db250ZXh0OwppbXBvcnQgYW5kcm9pZC5ncmFwaGljcy5CaXRtYXA7CmltcG9ydCBhbmRyb2lkLnZpZXcuU3VyZmFjZTsKCmltcG9ydCBqYXZhLm5pby5CeXRlQnVmZmVyOwppbXBvcnQgamF2YS51dGlsLkFycmF5TGlzdDsKaW1wb3J0IGphdmEudXRpbC5MaXN0OwppbXBvcnQgamF2YS51dGlsLmNvbmN1cnJlbnQuQ29uY3VycmVudEhhc2hNYXA7CgovKioKICogV3JhcHBlciBmb3IgdGhlIG1wdiBuYXRpdmUgbGlicmFyeSAobGlibXB2LnNvICsgbGlicGxheWVyLnNvKS4KICoKICogVGhpcyBpcyB0aGUgZnVsbCwgbmV3ZXIgQVBJIG1hdGNoaW5nIHRoZSBvZmZpY2lhbCBGb25nTWkgcnVudGltZS1tcHYgMS4xLjIKICogbmF0aXZlIG1vZHVsZXMuIEl0IGlzIHRoZSBKYXZhIHRyYW5zbGF0aW9uIG9mIEZvbmdNaS9tcHYtYW5kcm9pZEBmb25nbWkKICogTVBWTGliLmt0LiBUaGUgb2xkZXIgTVBWTGliLmphdmEgc2hpcHBlZCBpbiBzb21lIG1lZGlhMyBmb3JrcyBpcyBtaXNzaW5nCiAqIG5hdGl2ZSBtZXRob2RzIChlbnF1ZXVlQ29tbWFuZExvbmdSZXN1bHQsIGdyYWJUaHVtYm5haWwsIHNldFByb3BlcnR5KiwKICogb3BlblN0cmVhbS9TdHJlYW0sIC4uLikgdGhhdCBsaWJwbGF5ZXIuc28gbG9va3MgdXAgYnkg'
+            'bmFtZSwgd2hpY2ggY2F1c2VzCiAqIGphdmEubGFuZy5Ob1N1Y2hNZXRob2RFcnJvciBkdXJpbmcgTVBWTGliLmNyZWF0ZSgpLgogKi8KcHVibGljIGZpbmFsIGNsYXNzIE1QVkxpYiB7CgogICAgc3RhdGljIHsKICAgICAgICBTeXN0ZW0ubG9hZExpYnJhcnkoIm1wdiIpOwogICAgICAgIFN5c3RlbS5sb2FkTGlicmFyeSgicGxheWVyIik7CiAgICB9CgogICAgcHJpdmF0ZSBNUFZMaWIoKSB7fQoKICAgIHB1YmxpYyBpbnRlcmZhY2UgU3RyZWFtIHsKICAgICAgICBpbnQgcmVhZChCeXRlQnVmZmVyIGJ1ZmZlcik7CiAgICAgICAgbG9uZyBzZWVrKGxvbmcgcG9zaXRpb24pOwogICAgICAgIGxvbmcgc2l6ZSgpOwogICAgICAgIHZvaWQgY2FuY2VsKCk7CiAgICAgICAgdm9pZCBjbG9zZSgpOwogICAgfQoKICAgIHByaXZhdGUgc3RhdGljIGZpbmFsIENvbmN1cnJlbnRIYXNoTWFwPFN0cmluZywgU3RyZWFtRmFjdG9yeT4gc3RyZWFtcyA9IG5ldyBDb25jdXJyZW50SGFzaE1hcDw+KCk7CgogICAgcHVibGljIGludGVyZmFjZSBTdHJlYW1GYWN0b3J5IHsKICAgICAgICBTdHJlYW0gY3JlYXRlKCk7CiAgICB9CgogICAgcHVibGljIHN0YXRpYyB2b2lkIHJlZ2lzdGVyU3RyZWFtKFN0cmluZyB1cmksIFN0cmVhbUZhY3RvcnkgZmFjdG9yeSkgeyBzdHJlYW1zLnB1dCh1cmksIGZhY3RvcnkpOyB9'
+            'CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgdW5yZWdpc3RlclN0cmVhbShTdHJpbmcgdXJpKSB7IHN0cmVhbXMucmVtb3ZlKHVyaSk7IH0KICAgIHB1YmxpYyBzdGF0aWMgU3RyZWFtIG9wZW5TdHJlYW0oU3RyaW5nIHVyaSkgewogICAgICAgIFN0cmVhbUZhY3RvcnkgZiA9IHN0cmVhbXMuZ2V0KHVyaSk7CiAgICAgICAgcmV0dXJuIGYgPT0gbnVsbCA/IG51bGwgOiBmLmNyZWF0ZSgpOwogICAgfQoKICAgIC8vIC0tLS0tIG5hdGl2ZSBtZXRob2RzIChtdXN0IG1hdGNoIEpOSSBuYW1lcyBpbiBsaWJwbGF5ZXIuc28pIC0tLS0tCiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSB2b2lkIGNyZWF0ZShDb250ZXh0IGFwcGN0eCk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSB2b2lkIGluaXQoKTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIGludCBkZXN0cm95KCk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSB2b2lkIGF0dGFjaFN1cmZhY2UoU3VyZmFjZSBzdXJmYWNlKTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIHZvaWQgcmVwbGFjZVN1cmZhY2UoU3VyZmFjZSBzdXJmYWNlKTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIHZvaWQgZGV0YWNoU3VyZmFjZSgpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgdm9pZCBhdHRhY2hPc2RTdXJmYWNlKFN1cmZhY2Ugc3VyZmFjZSk7CiAgICBwdWJs'
+            'aWMgc3RhdGljIG5hdGl2ZSB2b2lkIHJlcGxhY2VPc2RTdXJmYWNlKFN1cmZhY2Ugc3VyZmFjZSk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSB2b2lkIGRldGFjaE9zZFN1cmZhY2UoKTsKCiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBpbnQgY29tbWFuZChTdHJpbmdbXSBjbWQpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgaW50IGVucXVldWVDb21tYW5kKGxvbmcgcmVxdWVzdElkLCBTdHJpbmdbXSBjbWQpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgaW50IGVucXVldWVDb21tYW5kTG9uZ1Jlc3VsdChsb25nIHJlcXVlc3RJZCwgU3RyaW5nIHJlc3VsdEtleSwgU3RyaW5nW10gY21kKTsKCiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBpbnQgc2V0T3B0aW9uU3RyaW5nKFN0cmluZyBuYW1lLCBTdHJpbmcgdmFsdWUpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgQml0bWFwIGdyYWJUaHVtYm5haWwoaW50IGRpbWVuc2lvbik7CgogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgSW50ZWdlciBnZXRQcm9wZXJ0eUludChTdHJpbmcgcHJvcGVydHkpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgaW50IHNldFByb3BlcnR5SW50KFN0cmluZyBwcm9wZXJ0eSwgaW50IHZhbHVlKTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIERvdWJsZSBnZXRQcm9wZXJ0eURvdWJsZShTdHJpbmcgcHJv'
+            'cGVydHkpOwogICAgcHVibGljIHN0YXRpYyBuYXRpdmUgaW50IHNldFByb3BlcnR5RG91YmxlKFN0cmluZyBwcm9wZXJ0eSwgZG91YmxlIHZhbHVlKTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIEJvb2xlYW4gZ2V0UHJvcGVydHlCb29sZWFuKFN0cmluZyBwcm9wZXJ0eSk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBpbnQgc2V0UHJvcGVydHlCb29sZWFuKFN0cmluZyBwcm9wZXJ0eSwgYm9vbGVhbiB2YWx1ZSk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBTdHJpbmcgZ2V0UHJvcGVydHlTdHJpbmcoU3RyaW5nIHByb3BlcnR5KTsKICAgIHB1YmxpYyBzdGF0aWMgbmF0aXZlIGludCBzZXRQcm9wZXJ0eVN0cmluZyhTdHJpbmcgcHJvcGVydHksIFN0cmluZyB2YWx1ZSk7CiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBieXRlW10gZ2V0UHJvcGVydHlCeXRlQXJyYXkoU3RyaW5nIHByb3BlcnR5KTsKCiAgICBwdWJsaWMgc3RhdGljIG5hdGl2ZSBpbnQgb2JzZXJ2ZVByb3BlcnR5KFN0cmluZyBwcm9wZXJ0eSwgaW50IGZvcm1hdCk7CgogICAgLy8gLS0tLS0gb2JzZXJ2ZXJzIC0tLS0tCiAgICAvLyBTb21lIGxpYnBsYXllci5zbyBidWlsZHMgbG9vayB1cCBhbiBldmVudENvbW1hbmQoU3RyaW5nKSBjYWxsYmFjayBieSBuYW1lCiAgICAvLyBkdXJpbmcgY3JlYXRlKCk7IGtlZXAgYSBo'
+            'YXJtbGVzcyBuby1vcCBzbyB0aGUgbG9va3VwIG5ldmVyIGZhaWxzLgogICAgcHVibGljIHN0YXRpYyB2b2lkIGV2ZW50Q29tbWFuZChTdHJpbmcgY29tbWFuZCkge30KCiAgICBwcml2YXRlIHN0YXRpYyBmaW5hbCBMaXN0PEV2ZW50T2JzZXJ2ZXI+IG9ic2VydmVycyA9IG5ldyBBcnJheUxpc3Q8PigpOwoKICAgIHB1YmxpYyBzdGF0aWMgdm9pZCBhZGRPYnNlcnZlcihFdmVudE9ic2VydmVyIG8pIHsKICAgICAgICBzeW5jaHJvbml6ZWQgKG9ic2VydmVycykgeyBvYnNlcnZlcnMuYWRkKG8pOyB9CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgcmVtb3ZlT2JzZXJ2ZXIoRXZlbnRPYnNlcnZlciBvKSB7CiAgICAgICAgc3luY2hyb25pemVkIChvYnNlcnZlcnMpIHsgb2JzZXJ2ZXJzLnJlbW92ZShvKTsgfQogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgdm9pZCBldmVudFByb3BlcnR5KFN0cmluZyBwcm9wZXJ0eSkgewogICAgICAgIHN5bmNocm9uaXplZCAob2JzZXJ2ZXJzKSB7IGZvciAoRXZlbnRPYnNlcnZlciBvIDogb2JzZXJ2ZXJzKSBvLmV2ZW50UHJvcGVydHkocHJvcGVydHkpOyB9CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgZXZlbnRQcm9wZXJ0eShTdHJpbmcgcHJvcGVydHksIGxvbmcgdmFsdWUpIHsKICAgICAgICBzeW5jaHJvbml6ZWQgKG9ic2VydmVycykgeyBm'
+            'b3IgKEV2ZW50T2JzZXJ2ZXIgbyA6IG9ic2VydmVycykgby5ldmVudFByb3BlcnR5KHByb3BlcnR5LCB2YWx1ZSk7IH0KICAgIH0KICAgIHB1YmxpYyBzdGF0aWMgdm9pZCBldmVudFByb3BlcnR5KFN0cmluZyBwcm9wZXJ0eSwgYm9vbGVhbiB2YWx1ZSkgewogICAgICAgIHN5bmNocm9uaXplZCAob2JzZXJ2ZXJzKSB7IGZvciAoRXZlbnRPYnNlcnZlciBvIDogb2JzZXJ2ZXJzKSBvLmV2ZW50UHJvcGVydHkocHJvcGVydHksIHZhbHVlKTsgfQogICAgfQogICAgcHVibGljIHN0YXRpYyB2b2lkIGV2ZW50UHJvcGVydHkoU3RyaW5nIHByb3BlcnR5LCBkb3VibGUgdmFsdWUpIHsKICAgICAgICBzeW5jaHJvbml6ZWQgKG9ic2VydmVycykgeyBmb3IgKEV2ZW50T2JzZXJ2ZXIgbyA6IG9ic2VydmVycykgby5ldmVudFByb3BlcnR5KHByb3BlcnR5LCB2YWx1ZSk7IH0KICAgIH0KICAgIHB1YmxpYyBzdGF0aWMgdm9pZCBldmVudFByb3BlcnR5KFN0cmluZyBwcm9wZXJ0eSwgU3RyaW5nIHZhbHVlKSB7CiAgICAgICAgc3luY2hyb25pemVkIChvYnNlcnZlcnMpIHsgZm9yIChFdmVudE9ic2VydmVyIG8gOiBvYnNlcnZlcnMpIG8uZXZlbnRQcm9wZXJ0eShwcm9wZXJ0eSwgdmFsdWUpOyB9CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgZXZlbnQoaW50IGV2ZW50SWQpIHsKICAgICAgICBzeW5j'
+            'aHJvbml6ZWQgKG9ic2VydmVycykgeyBmb3IgKEV2ZW50T2JzZXJ2ZXIgbyA6IG9ic2VydmVycykgby5ldmVudChldmVudElkKTsgfQogICAgfQogICAgcHVibGljIHN0YXRpYyB2b2lkIGV2ZW50Q29tbWFuZFJlcGx5KGxvbmcgcmVxdWVzdElkLCBpbnQgZXJyb3IpIHsKICAgICAgICBldmVudENvbW1hbmRSZXBseShyZXF1ZXN0SWQsIGVycm9yLCAwTCk7CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgZXZlbnRDb21tYW5kUmVwbHkobG9uZyByZXF1ZXN0SWQsIGludCBlcnJvciwgbG9uZyByZXN1bHQpIHsKICAgICAgICBzeW5jaHJvbml6ZWQgKG9ic2VydmVycykgeyBmb3IgKEV2ZW50T2JzZXJ2ZXIgbyA6IG9ic2VydmVycykgby5ldmVudENvbW1hbmRSZXBseShyZXF1ZXN0SWQsIGVycm9yLCByZXN1bHQpOyB9CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgZXZlbnRFbmRGaWxlKGludCByZWFzb24sIGludCBlcnJvciwgU3RyaW5nIGVycm9yU3RyaW5nKSB7CiAgICAgICAgc3luY2hyb25pemVkIChvYnNlcnZlcnMpIHsgZm9yIChFdmVudE9ic2VydmVyIG8gOiBvYnNlcnZlcnMpIG8uZXZlbnRFbmRGaWxlKHJlYXNvbiwgZXJyb3IsIGVycm9yU3RyaW5nKTsgfQogICAgfQoKICAgIHByaXZhdGUgc3RhdGljIGZpbmFsIExpc3Q8TG9nT2JzZXJ2ZXI+IGxvZ09ic2VydmVycyA9'
+            'IG5ldyBBcnJheUxpc3Q8PigpOwoKICAgIHB1YmxpYyBzdGF0aWMgdm9pZCBhZGRMb2dPYnNlcnZlcihMb2dPYnNlcnZlciBvKSB7CiAgICAgICAgc3luY2hyb25pemVkIChsb2dPYnNlcnZlcnMpIHsgbG9nT2JzZXJ2ZXJzLmFkZChvKTsgfQogICAgfQogICAgcHVibGljIHN0YXRpYyB2b2lkIHJlbW92ZUxvZ09ic2VydmVyKExvZ09ic2VydmVyIG8pIHsKICAgICAgICBzeW5jaHJvbml6ZWQgKGxvZ09ic2VydmVycykgeyBsb2dPYnNlcnZlcnMucmVtb3ZlKG8pOyB9CiAgICB9CiAgICBwdWJsaWMgc3RhdGljIHZvaWQgbG9nTWVzc2FnZShTdHJpbmcgcHJlZml4LCBpbnQgbGV2ZWwsIFN0cmluZyB0ZXh0KSB7CiAgICAgICAgc3luY2hyb25pemVkIChsb2dPYnNlcnZlcnMpIHsgZm9yIChMb2dPYnNlcnZlciBvIDogbG9nT2JzZXJ2ZXJzKSBvLmxvZ01lc3NhZ2UocHJlZml4LCBsZXZlbCwgdGV4dCk7IH0KICAgIH0KCiAgICBwdWJsaWMgaW50ZXJmYWNlIEV2ZW50T2JzZXJ2ZXIgewogICAgICAgIHZvaWQgZXZlbnRQcm9wZXJ0eShTdHJpbmcgcHJvcGVydHkpOwogICAgICAgIHZvaWQgZXZlbnRQcm9wZXJ0eShTdHJpbmcgcHJvcGVydHksIGxvbmcgdmFsdWUpOwogICAgICAgIHZvaWQgZXZlbnRQcm9wZXJ0eShTdHJpbmcgcHJvcGVydHksIGJvb2xlYW4gdmFsdWUpOwogICAgICAgIHZvaWQg'
+            'ZXZlbnRQcm9wZXJ0eShTdHJpbmcgcHJvcGVydHksIFN0cmluZyB2YWx1ZSk7CiAgICAgICAgdm9pZCBldmVudFByb3BlcnR5KFN0cmluZyBwcm9wZXJ0eSwgZG91YmxlIHZhbHVlKTsKICAgICAgICB2b2lkIGV2ZW50KGludCBldmVudElkKTsKICAgICAgICBkZWZhdWx0IHZvaWQgZXZlbnRDb21tYW5kUmVwbHkobG9uZyByZXF1ZXN0SWQsIGludCBlcnJvcikge30KICAgICAgICBkZWZhdWx0IHZvaWQgZXZlbnRDb21tYW5kUmVwbHkobG9uZyByZXF1ZXN0SWQsIGludCBlcnJvciwgbG9uZyByZXN1bHQpIHsKICAgICAgICAgICAgZXZlbnRDb21tYW5kUmVwbHkocmVxdWVzdElkLCBlcnJvcik7CiAgICAgICAgfQogICAgICAgIGRlZmF1bHQgdm9pZCBldmVudEVuZEZpbGUoaW50IHJlYXNvbiwgaW50IGVycm9yLCBTdHJpbmcgZXJyb3JTdHJpbmcpIHsKICAgICAgICAgICAgZXZlbnQoTXB2RXZlbnQuTVBWX0VWRU5UX0VORF9GSUxFKTsKICAgICAgICB9CiAgICB9CgogICAgcHVibGljIGludGVyZmFjZSBMb2dPYnNlcnZlciB7CiAgICAgICAgdm9pZCBsb2dNZXNzYWdlKFN0cmluZyBwcmVmaXgsIGludCBsZXZlbCwgU3RyaW5nIHRleHQpOwogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgY2xhc3MgTXB2Rm9ybWF0IHsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZf'
+            'Rk9STUFUX05PTkUgPSAwOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9GT1JNQVRfU1RSSU5HID0gMTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRk9STUFUX09TRF9TVFJJTkcgPSAyOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9GT1JNQVRfRkxBRyA9IDM7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0ZPUk1BVF9JTlQ2NCA9IDQ7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0ZPUk1BVF9ET1VCTEUgPSA1OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9GT1JNQVRfTk9ERSA9IDY7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0ZPUk1BVF9OT0RFX0FSUkFZID0gNzsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRk9STUFUX05PREVfTUFQID0gODsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRk9STUFUX0JZVEVfQVJSQVkgPSA5OwogICAgICAgIHByaXZhdGUgTXB2Rm9ybWF0KCkge30KICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGNsYXNzIE1wdkV2ZW50IHsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfTk9ORSA9IDA7CiAgICAgICAgcHVibGljIHN0YXRpYyBm'
+            'aW5hbCBpbnQgTVBWX0VWRU5UX1NIVVRET1dOID0gMTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfTE9HX01FU1NBR0UgPSAyOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9HRVRfUFJPUEVSVFlfUkVQTFkgPSAzOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9TRVRfUFJPUEVSVFlfUkVQTFkgPSA0OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9DT01NQU5EX1JFUExZID0gNTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfU1RBUlRfRklMRSA9IDY7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VWRU5UX0VORF9GSUxFID0gNzsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfRklMRV9MT0FERUQgPSA4OwogICAgICAgIEBEZXByZWNhdGVkIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9JRExFID0gMTE7CiAgICAgICAgQERlcHJlY2F0ZWQgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VWRU5UX1RJQ0sgPSAxNDsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfQ0xJRU5UX01FU1NBR0UgPSAxNjsKICAgICAgICBwdWJsaWMgc3RhdGljIGZp'
+            'bmFsIGludCBNUFZfRVZFTlRfVklERU9fUkVDT05GSUcgPSAxNzsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfQVVESU9fUkVDT05GSUcgPSAxODsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVZFTlRfU0VFSyA9IDIwOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9QTEFZQkFDS19SRVNUQVJUID0gMjE7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VWRU5UX1BST1BFUlRZX0NIQU5HRSA9IDIyOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9RVUVVRV9PVkVSRkxPVyA9IDI0OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FVkVOVF9IT09LID0gMjU7CiAgICAgICAgcHJpdmF0ZSBNcHZFdmVudCgpIHt9CiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmaW5hbCBjbGFzcyBNcHZFbmRGaWxlUmVhc29uIHsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRU5EX0ZJTEVfUkVBU09OX0VPRiA9IDA7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VORF9GSUxFX1JFQVNPTl9TVE9QID0gMjsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRU5EX0ZJTEVfUkVBU09OX1FVSVQgPSAzOwogICAg'
+            'ICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FTkRfRklMRV9SRUFTT05fRVJST1IgPSA0OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FTkRfRklMRV9SRUFTT05fUkVESVJFQ1QgPSA1OwogICAgICAgIHByaXZhdGUgTXB2RW5kRmlsZVJlYXNvbigpIHt9CiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmaW5hbCBjbGFzcyBNcHZFcnJvciB7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX1NVQ0NFU1MgPSAwOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9FVkVOVF9RVUVVRV9GVUxMID0gLTE7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX05PTUVNID0gLTI7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX1VOSU5JVElBTElaRUQgPSAtMzsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfSU5WQUxJRF9QQVJBTUVURVIgPSAtNDsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfT1BUSU9OX05PVF9GT1VORCA9IC01OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9PUFRJT05fRk9STUFUID0gLTY7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBW'
+            'X0VSUk9SX09QVElPTl9FUlJPUiA9IC03OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9QUk9QRVJUWV9OT1RfRk9VTkQgPSAtODsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfUFJPUEVSVFlfRk9STUFUID0gLTk7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX1BST1BFUlRZX1VOQVZBSUxBQkxFID0gLTEwOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9QUk9QRVJUWV9FUlJPUiA9IC0xMTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfQ09NTUFORCA9IC0xMjsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfTE9BRElOR19GQUlMRUQgPSAtMTM7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX0FPX0lOSVRfRkFJTEVEID0gLTE0OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9WT19JTklUX0ZBSUxFRCA9IC0xNTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfTk9USElOR19UT19QTEFZID0gLTE2OwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9FUlJPUl9VTktOT1dOX0ZPUk1BVCA9IC0xNzsKICAgICAg'
+            'ICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfVU5TVVBQT1JURUQgPSAtMTg7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0VSUk9SX05PVF9JTVBMRU1FTlRFRCA9IC0xOTsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfRVJST1JfR0VORVJJQyA9IC0yMDsKICAgICAgICBwcml2YXRlIE1wdkVycm9yKCkge30KICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGNsYXNzIE1wdkxvZ0xldmVsIHsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfTE9HX0xFVkVMX05PTkUgPSAwOwogICAgICAgIHB1YmxpYyBzdGF0aWMgZmluYWwgaW50IE1QVl9MT0dfTEVWRUxfRkFUQUwgPSAxMDsKICAgICAgICBwdWJsaWMgc3RhdGljIGZpbmFsIGludCBNUFZfTE9HX0xFVkVMX0VSUk9SID0gMjA7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0xPR19MRVZFTF9XQVJOID0gMzA7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0xPR19MRVZFTF9JTkZPID0gNDA7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0xPR19MRVZFTF9WID0gNTA7CiAgICAgICAgcHVibGljIHN0YXRpYyBmaW5hbCBpbnQgTVBWX0xPR19MRVZFTF9ERUJVRyA9IDYwOwogICAgICAgIHB1YmxpYyBzdGF0'
+            'aWMgZmluYWwgaW50IE1QVl9MT0dfTEVWRUxfVFJBQ0UgPSA3MDsKICAgICAgICBwcml2YXRlIE1wdkxvZ0xldmVsKCkge30KICAgIH0KfQo='
+          )
+          open('$MPV','w',encoding='utf-8').write(base64.b64decode(_d).decode('utf-8'))
+          PYX
+          grep -c 'public static' "$MPV"
+          grep -n 'enqueueCommandLongResult\|openStream\|grabThumbnail\|eventCommand' "$MPV" | head -10
+
+      - name: Build custom Media3 AARs
+        run: |
+          if [ -d /tmp/custom-aars ] && [ "$(ls /tmp/custom-aars/*.aar 2>/dev/null | wc -l)" -ge 15 ]; then
+            echo "=== AAR cache HIT: $(ls /tmp/custom-aars/*.aar | wc -l) AARs, skip Media3 build ==="
+            exit 0
+          fi
+          echo "=== AAR cache MISS: building Media3 from source ==="
+          cd /tmp/media
+          cp "$HOME/local.properties" ./local.properties
+          chmod +x gradlew
+          OK=0
+          for attempt in 1 2 3; do
+            echo "=== assembleRelease attempt $attempt ==="
+            EXTRA=""
+            [ "$attempt" -gt 1 ] && EXTRA="--refresh-dependencies"
+            if ./gradlew assembleRelease --no-daemon --stacktrace $EXTRA; then OK=1; break; fi
+            sleep 30
+          done
+          test "$OK" = "1" || { echo "ERROR: assembleRelease failed after 3 attempts"; exit 1; }
+          AAR_COUNT=$(find . -name 'lib-*-release.aar' -type f | wc -l)
+          echo "AAR count: $AAR_COUNT"
+          test "$AAR_COUNT" -ge 15 || { echo "ERROR: too few AARs"; exit 1; }
+          mkdir -p /tmp/custom-aars
+          grep -vE '^\s*(#|$)' move.txt | while read -r aar_name; do
+            f=$(find . -name "$aar_name" -type f | head -1)
+            test -n "$f" || { echo "ERROR: move.txt AAR not built: $aar_name"; exit 1; }
+            cp "$f" /tmp/custom-aars/
+          done
+          echo "AARs copied: $(ls /tmp/custom-aars/*.aar | wc -l)"
+
+      - name: Assemble source into workspace
+        run: |
+          cd /tmp/tv
+          rm -rf .git .github
+          cp -a . "$GITHUB_WORKSPACE"/
+          cd "$GITHUB_WORKSPACE"
+          echo "Source files: $(find . -type f | wc -l)"
+
+      - name: Allow official-signed runtime modules (robust patch)
+        run: |
+          python3 - <<'PYX'
+          import base64
+          _d = (
+            'aW1wb3J0IGJhc2U2NCwgcmUKcCA9ICJjYXR2b2Qvc3JjL21haW4vamF2YS9jb20vZ2l0aHViL2NhdHZvZC91dGlscy9SdW50aW1lTW9kdWxlLmphdmEiCnMgPSBvcGVuKHAsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKQppZiAidmVyaWZ5U2lnbmVyIiBpbiBzOgogICAgcHJpbnQoImFscmVhZHkgcGF0Y2hlZCIpCmVsc2U6CiAgICBoZWxwZXIgPSBiYXNlNjQuYjY0ZGVjb2RlKCJJQ0FnSUhCeWFYWmhkR1VnYzNSaGRHbGpJR0p2YjJ4bFlXNGdkbVZ5YVdaNVUybG5ibVZ5S0ZOcFoyNWhkSFZ5WlZ0ZElHVjRjR1ZqZEdWa0xDQlRhV2R1WVhSMWNtVmJYU0JoWTNSMVlXd3BJSHNLSUNBZ0lDQWdJQ0JwWmlBb1lXTjBkV0ZzSUQwOUlHNTFiR3dnZkh3Z1lXTjBkV0ZzTG14bGJtZDBhQ0E5UFNBd0tTQnlaWFIxY200Z1ptRnNjMlU3Q2lBZ0lDQWdJQ0FnYW1GMllTNTFkR2xzTGxObGREeFRkSEpwYm1jK0lHRnNiRzkzWldRZ1BTQnVaWGNnYW1GMllTNTFkR2xzTGtoaGMyaFRaWFE4UGlncE93b2dJQ0FnSUNBZ0lHRnNiRzkzWldRdVlXUmtLQ0kzTWpJelJFVXhRVUZGT1VVd09URXhNRUV6TURBM1F6azRNRUZHTURneFFqRTJNRGxCTTBaRlF6VkNRa0pFUmtFM1JEbERSVVJDTXpVeU5URXhNRUV4SWlrN0NpQWdJQ0FnSUNBZ2FXWWdLR1Y0Y0dWamRHVmtJQ0U5SUc1MWJHd3BJR1p2Y2lBb1UybG5ibUYw'
+            'ZFhKbElITWdPaUJsZUhCbFkzUmxaQ2tnWVd4c2IzZGxaQzVoWkdRb2MyaGhNalUyU0dWNEtITXVkRzlDZVhSbFFYSnlZWGtvS1NrcE93b2dJQ0FnSUNBZ0lHWnZjaUFvVTJsbmJtRjBkWEpsSUhNZ09pQmhZM1IxWVd3cElHbG1JQ2doWVd4c2IzZGxaQzVqYjI1MFlXbHVjeWh6YUdFeU5UWklaWGdvY3k1MGIwSjVkR1ZCY25KaGVTZ3BLU2twSUhKbGRIVnliaUJtWVd4elpUc0tJQ0FnSUNBZ0lDQnlaWFIxY200Z2RISjFaVHNLSUNBZ0lIMEtDaUFnSUNCd2NtbDJZWFJsSUhOMFlYUnBZeUJUZEhKcGJtY2djMmhoTWpVMlNHVjRLR0o1ZEdWYlhTQmtZWFJoS1NCN0NpQWdJQ0FnSUNBZ2RISjVJSHNLSUNBZ0lDQWdJQ0FnSUNBZ1lubDBaVnRkSUdRZ1BTQk5aWE56WVdkbFJHbG5aWE4wTG1kbGRFbHVjM1JoYm1ObEtDSlRTRUV0TWpVMklpa3VaR2xuWlhOMEtHUmhkR0VwT3dvZ0lDQWdJQ0FnSUNBZ0lDQlRkSEpwYm1kQ2RXbHNaR1Z5SUdJZ1BTQnVaWGNnVTNSeWFXNW5RblZwYkdSbGNpZ3BPd29nSUNBZ0lDQWdJQ0FnSUNCbWIzSWdLR0o1ZEdVZ2RpQTZJR1FwSUdJdVlYQndaVzVrS0ZOMGNtbHVaeTVtYjNKdFlYUW9JaVV3TWxnaUxDQjJJQ1lnTUhobVppa3BPd29nSUNBZ0lDQWdJQ0FnSUNCeVpYUjFjbTRnWWk1MGIxTjBjbWx1WnlncE93b2dJQ0FnSUNBZ0lIMGdZMkYwWTJnZ0tFVjRZMlZ3ZEds'
+            'dmJpQmxLU0I3SUhKbGRIVnliaUFpSWpzZ2ZRb2dJQ0FnZlFvSyIpLmRlY29kZSgidXRmLTgiKQogICAgYW5jaG9yID0gIiAgICBwcml2YXRlIHZvaWQgdmVyaWZ5UGFja2FnZShQYWNrYWdlSW5mbyBpbmZvKSB0aHJvd3MgSU9FeGNlcHRpb24geyIKICAgIHRhcmdldCA9IE5vbmUKICAgIGZvciBpZHgsIGxpbmUgaW4gZW51bWVyYXRlKHMuc3BsaXRsaW5lcyhrZWVwZW5kcz1UcnVlKSk6CiAgICAgICAgaWYgJ0ludmFsaWQgcnVudGltZSBzaWduZXInIGluIGxpbmUgYW5kICdpZiAoJyBpbiBsaW5lIGFuZCAndGhyb3cgbmV3IElPRXhjZXB0aW9uJyBpbiBsaW5lOgogICAgICAgICAgICB0YXJnZXQgPSBpZHgKICAgICAgICAgICAgYnJlYWsKICAgIGlmIGFuY2hvciBpbiBzIGFuZCB0YXJnZXQgaXMgbm90IE5vbmU6CiAgICAgICAgbGluZXMgPSBzLnNwbGl0bGluZXMoa2VlcGVuZHM9VHJ1ZSkKICAgICAgICBsaW5lID0gbGluZXNbdGFyZ2V0XQogICAgICAgIGVvbCA9IGxpbmVbbGVuKGxpbmUucnN0cmlwKCkpIDpdCiAgICAgICAgaW5kZW50ID0gbGluZVs6bGVuKGxpbmUpIC0gbGVuKGxpbmUubHN0cmlwKCkpXQogICAgICAgIGxpbmVzW3RhcmdldF0gPSBpbmRlbnQgKyAnaWYgKCF2ZXJpZnlTaWduZXIoZXhwZWN0ZWQsIGFjdHVhbCkpIHRocm93IG5ldyBJT0V4Y2VwdGlvbigiSW52YWxp'
+            'ZCBydW50aW1lIHNpZ25lciIpOycgKyBlb2wKICAgICAgICBzID0gJycuam9pbihsaW5lcykKICAgICAgICBzID0gcy5yZXBsYWNlKGFuY2hvciwgaGVscGVyICsgYW5jaG9yLCAxKQogICAgICAgIG9wZW4ocCwgInciLCBlbmNvZGluZz0idXRmLTgiKS53cml0ZShzKQogICAgICAgIHByaW50KCJPSzogc2lnbmVyIGNoZWNrIHBhdGNoZWQgKG9mZmljaWFsICsgc2VsZi1idWlsdCBjZXJ0cyBhY2NlcHRlZCkiKQogICAgZWxzZToKICAgICAgICBwcmludCgiV0FSTjogc2lnbmVyIGNoZWNrIHBhdHRlcm4gbm90IGZvdW5kIGluIHRoaXMgdXBzdHJlYW0gdmVyc2lvbjsiKQogICAgICAgIHByaW50KCJXQVJOOiBidWlsZCB3aWxsIGNvbnRpbnVlLCBidXQgb2ZmaWNpYWwgcnVudGltZSBtb2R1bGVzIG1heSBmYWlsIHdpdGggSW52YWxpZCBydW50aW1lIHNpZ25lci4iKQogICAgICAgIHByaW50KCJXQVJOOiBhbmNob3JfcHJlc2VudD0lcyBzaWduZXJfbGluZV9tYXRjaGVkPSVzIiAlIChhbmNob3IgaW4gcywgdGFyZ2V0IGlzIG5vdCBOb25lKSkK'
+          )
+          exec(base64.b64decode(_d).decode('utf-8'))
+          PYX
+
+      - name: Patch 5.9.0 font APIs for our Media3 fork
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PYEOF'
+          import base64
+          src = base64.b64decode((
+            "aW1wb3J0IHN5cywgb3MKCiMgVXNhZ2U6IHB5dGhvbiBwYXRjaF90djU5MF9mb250LnB5IDx0dl9zcmNfZGlyPgpyb290ID0gc3lzLmFyZ3ZbMV0gaWYgbGVuKHN5cy5hcmd2KSA+IDEgZWxzZSAnLicKCiMgLS0tLS0tLS0tLSAxKSBFeHRlcm5hbEZvbnQuamF2YSAtLS0tLS0tLS0tCnAgPSBvcy5wYXRoLmpvaW4ocm9vdCwgJ2FwcC9zcmMvbWFpbi9qYXZhL2NvbS9mb25nbWkvYW5kcm9pZC90di9wbGF5ZXIvc3VidGl0bGUvRXh0ZXJuYWxGb250LmphdmEnKQpzID0gb3BlbihwLCBlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKb3JpZyA9IHMKCiMgMWEpIHJlbW92ZSBTdWJ0aXRsZUZvbnRGaWxlIGltcG9ydCAoa2VlcCBMaWJhc3NGb250RmlsZSwgc3RpbGwgdXNlZCBmb3IgZ2V0RmFtaWx5TmFtZSkKcyA9IHMucmVwbGFjZSgnaW1wb3J0IGFuZHJvaWR4Lm1lZGlhMy5jb21tb24udGV4dC5TdWJ0aXRsZUZvbnRGaWxlO1xuJywgJycpCgojIDFiKSByZXBsYWNlIHRoZSBGYWNlLWJhc2VkIHJlYWRJdGVtcyBsb29wIHdpdGggYSBzaW5nbGUtZmFjZSBmYWxsYmFjayB1c2luZyBnZXRGYW1pbHlOYW1lKCkKb2xkX2xvb3AgPSAnJycgICAgICAgICAgICBmb3IgKExpYmFzc0ZvbnRGaWxlLkZhY2UgZmFjZSA6IExpYmFzc0ZvbnRGaWxlLmxpc3RGYWNlcyhmaWxlKSkgewogICAgICAgICAgICAgICAg"
+            "aWYgKGZhY2UuaW5kZXggIT0gMCAmJiBCdWlsZC5WRVJTSU9OLlNES19JTlQgPCBCdWlsZC5WRVJTSU9OX0NPREVTLk8pIGNvbnRpbnVlOwogICAgICAgICAgICAgICAgU3RyaW5nIGxhYmVsID0gZmFjZS5pbkNvbGxlY3Rpb24gPyBnZXRGYWNlTGFiZWwoZmFjZSkgOiBmaWxlLmdldE5hbWUoKTsKICAgICAgICAgICAgICAgIGl0ZW1zLmFkZChuZXcgSXRlbShmaWxlLmdldE5hbWUoKSwgZmFjZS5mYW1pbHlOYW1lLCByZXZpc2lvbiwgc291cmNlLCBmYWNlLmluZGV4LCBsYWJlbCkpOwogICAgICAgICAgICB9JycnCm5ld19sb29wID0gJycnICAgICAgICAgICAgU3RyaW5nIGZhbWlseU5hbWUgPSBMaWJhc3NGb250RmlsZS5nZXRGYW1pbHlOYW1lKGZpbGUpOwogICAgICAgICAgICBpdGVtcy5hZGQobmV3IEl0ZW0oZmlsZS5nZXROYW1lKCksIGZhbWlseU5hbWUgPT0gbnVsbCA/IGZpbGUuZ2V0TmFtZSgpIDogZmFtaWx5TmFtZSwgcmV2aXNpb24sIHNvdXJjZSwgMCwgZmlsZS5nZXROYW1lKCkpKTsnJycKaWYgb2xkX2xvb3Agbm90IGluIHM6CiAgICBwcmludCgnV0FSTiByZWFkSXRlbXMgbG9vcCBub3QgZm91bmQgKGFscmVhZHkgcGF0Y2hlZD8pJykKcyA9IHMucmVwbGFjZShvbGRfbG9vcCwgbmV3X2xvb3ApCgojIDFjKSByZW1vdmUgZ2V0RmFjZUxhYmVsIG1ldGhvZCAocmVmZXJlbmNl"
+            "cyBMaWJhc3NGb250RmlsZS5GYWNlKQppbXBvcnQgcmUKcyA9IHJlLnN1YigKICAgIHInXG4gICAgcHJpdmF0ZSBzdGF0aWMgU3RyaW5nIGdldEZhY2VMYWJlbFwoTGliYXNzRm9udEZpbGVcLkZhY2UgZmFjZVwpIFx7W159XSpcfVxuJywKICAgICdcbicsIHMsIGNvdW50PTEpCgojIDFkKSBzdWJ0aXRsZUZvbnRGaWxlKCk6IHJldHVybiBGaWxlIGluc3RlYWQgb2YgU3VidGl0bGVGb250RmlsZQpzID0gcy5yZXBsYWNlKCcnJyAgICAgICAgcHVibGljIFN1YnRpdGxlRm9udEZpbGUgc3VidGl0bGVGb250RmlsZSgpIHsKICAgICAgICAgICAgcmV0dXJuIG5ldyBTdWJ0aXRsZUZvbnRGaWxlKGZpbGUoKSwgZmFjZUluZGV4KTsKICAgICAgICB9JycnLAonJycgICAgICAgIHB1YmxpYyBGaWxlIHN1YnRpdGxlRm9udEZpbGUoKSB7CiAgICAgICAgICAgIHJldHVybiBmaWxlKCk7CiAgICAgICAgfScnJykKCmlmIHMgPT0gb3JpZzoKICAgIHByaW50KCdXQVJOIEV4dGVybmFsRm9udC5qYXZhIHVuY2hhbmdlZCcpCm9wZW4ocCwgJ3cnLCBlbmNvZGluZz0ndXRmLTgnKS53cml0ZShzKQpwcmludCgnT0sgRXh0ZXJuYWxGb250LmphdmEnKQoKIyAtLS0tLS0tLS0tIDIpIEV4b1N1YnRpdGxlQ29udHJvbGxlci5qYXZhIC0tLS0tLS0tLS0KcCA9IG9zLnBhdGguam9pbihyb290LCAnYXBwL3NyYy9tYWlu"
+            "L2phdmEvY29tL2ZvbmdtaS9hbmRyb2lkL3R2L3BsYXllci9leG8vRXhvU3VidGl0bGVDb250cm9sbGVyLmphdmEnKQpzID0gb3BlbihwLCBlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKb3JpZyA9IHMKb2xkID0gJ3BsYXllclZpZXdDb250cm9sbGVyLnNldFN0eWxlT3ZlcnJpZGUoU3VidGl0bGVTZXR0aW5nLmlzU3R5bGVGb3JjZWQoKSA/IFN1YnRpdGxlU2V0dGluZy5nZXRTdHlsZShmb250KSA6IG51bGwsIGZvbnQgPT0gbnVsbCA/IG51bGwgOiBmb250LmZhbWlseU5hbWUoKSwgZm9udCA9PSBudWxsID8gbnVsbCA6IGZvbnQuc3VidGl0bGVGb250RmlsZSgpKTsnCm5ldyA9ICdwbGF5ZXJWaWV3Q29udHJvbGxlci5zZXRTdHlsZU92ZXJyaWRlKFN1YnRpdGxlU2V0dGluZy5pc1N0eWxlRm9yY2VkKCkgPyBTdWJ0aXRsZVNldHRpbmcuZ2V0U3R5bGUoZm9udCkgOiBudWxsLCBmb250ID09IG51bGwgPyBudWxsIDogZm9udC5mYW1pbHlOYW1lKCkpOycKaWYgb2xkIG5vdCBpbiBzOgogICAgcHJpbnQoJ1dBUk4gRXhvU3VidGl0bGVDb250cm9sbGVyIHNldFN0eWxlT3ZlcnJpZGUgY2FsbCBub3QgZm91bmQnKQpzID0gcy5yZXBsYWNlKG9sZCwgbmV3KQppZiBzID09IG9yaWc6CiAgICBwcmludCgnV0FSTiBFeG9TdWJ0aXRsZUNvbnRyb2xsZXIuamF2YSB1bmNoYW5nZWQnKQpvcGVuKHAsICd3"
+            "JywgZW5jb2Rpbmc9J3V0Zi04Jykud3JpdGUocykKcHJpbnQoJ09LIEV4b1N1YnRpdGxlQ29udHJvbGxlci5qYXZhJykKCiMgLS0tLS0tLS0tLSAzKSBNcHZVdGlsLmphdmEgLS0tLS0tLS0tLQpwID0gb3MucGF0aC5qb2luKHJvb3QsICdhcHAvc3JjL21haW4vamF2YS9jb20vZm9uZ21pL2FuZHJvaWQvdHYvcGxheWVyL21wdi9NcHZVdGlsLmphdmEnKQpzID0gb3BlbihwLCBlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKb3JpZyA9IHMKb2xkID0gJ2lmIChmb250ICE9IG51bGwpIGJ1aWxkZXIuc2V0Rm9udEZhbWlseShmb250LmZhbWlseU5hbWUoKSkuc2V0Rm9udEZpbGUoZm9udC5zdWJ0aXRsZUZvbnRGaWxlKCkpOycKbmV3ID0gJ2lmIChmb250ICE9IG51bGwpIGJ1aWxkZXIuc2V0Rm9udEZhbWlseShmb250LmZhbWlseU5hbWUoKSk7JwppZiBvbGQgbm90IGluIHM6CiAgICBwcmludCgnV0FSTiBNcHZVdGlsIHNldEZvbnRGaWxlIGNhbGwgbm90IGZvdW5kJykKcyA9IHMucmVwbGFjZShvbGQsIG5ldykKaWYgcyA9PSBvcmlnOgogICAgcHJpbnQoJ1dBUk4gTXB2VXRpbC5qYXZhIHVuY2hhbmdlZCcpCm9wZW4ocCwgJ3cnLCBlbmNvZGluZz0ndXRmLTgnKS53cml0ZShzKQpwcmludCgnT0sgTXB2VXRpbC5qYXZhJykKCiMgLS0tLS0tLS0tLSA0KSBTdWJ0aXRsZVNldHRpbmcuamF2YSAtLS0t"
+            "LS0tLS0tCiMgNS45LjAgY2FsbHMgc2V0VGV4dFNpemVTY2FsZShmbG9hdCwgZmxvYXQpOyBvdXIgZm9yayBoYXMgc2V0VGV4dFNpemVTY2FsZShmbG9hdCkKcCA9IG9zLnBhdGguam9pbihyb290LCAnYXBwL3NyYy9tYWluL2phdmEvY29tL2ZvbmdtaS9hbmRyb2lkL3R2L3NldHRpbmcvU3VidGl0bGVTZXR0aW5nLmphdmEnKQpzID0gb3BlbihwLCBlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKb3JpZyA9IHMKb2xkID0gJ3N1YnRpdGxlVmlldy5zZXRUZXh0U2l6ZVNjYWxlKGdldEFwcGxpZWRTY2FsZSgpLCAoZmxvYXQpIERFRkFVTFRfVEVYVF9TSVpFX0ZSQUNUSU9OKTsnCm5ldyA9ICdzdWJ0aXRsZVZpZXcuc2V0VGV4dFNpemVTY2FsZShnZXRBcHBsaWVkU2NhbGUoKSk7JwppZiBvbGQgbm90IGluIHM6CiAgICBwcmludCgnV0FSTiBTdWJ0aXRsZVNldHRpbmcgc2V0VGV4dFNpemVTY2FsZSBjYWxsIG5vdCBmb3VuZCAoYWxyZWFkeSBwYXRjaGVkPyknKQpzID0gcy5yZXBsYWNlKG9sZCwgbmV3KQppZiBzID09IG9yaWc6CiAgICBwcmludCgnV0FSTiBTdWJ0aXRsZVNldHRpbmcuamF2YSB1bmNoYW5nZWQnKQpvcGVuKHAsICd3JywgZW5jb2Rpbmc9J3V0Zi04Jykud3JpdGUocykKcHJpbnQoJ09LIFN1YnRpdGxlU2V0dGluZy5qYXZhJykKCiMgLS0tLS0tLS0tLSB2ZXJpZnk6IG5vIHJlbWFp"
+            "bmluZyByZWZlcmVuY2VzIHRvIG1pc3Npbmcgc3ltYm9scyAtLS0tLS0tLS0tCmJhZCA9IFsnU3VidGl0bGVGb250RmlsZScsICdMaWJhc3NGb250RmlsZS5GYWNlJywgJ2xpc3RGYWNlcygnLCAnLnNldEZvbnRGaWxlKCcsICdzZXRUZXh0U2l6ZVNjYWxlKGdldEFwcGxpZWRTY2FsZSgpLCddCmZvciBwIGluIFsKICAgICdhcHAvc3JjL21haW4vamF2YS9jb20vZm9uZ21pL2FuZHJvaWQvdHYvcGxheWVyL3N1YnRpdGxlL0V4dGVybmFsRm9udC5qYXZhJywKICAgICdhcHAvc3JjL21haW4vamF2YS9jb20vZm9uZ21pL2FuZHJvaWQvdHYvcGxheWVyL2V4by9FeG9TdWJ0aXRsZUNvbnRyb2xsZXIuamF2YScsCiAgICAnYXBwL3NyYy9tYWluL2phdmEvY29tL2ZvbmdtaS9hbmRyb2lkL3R2L3BsYXllci9tcHYvTXB2VXRpbC5qYXZhJywKICAgICdhcHAvc3JjL21haW4vamF2YS9jb20vZm9uZ21pL2FuZHJvaWQvdHYvc2V0dGluZy9TdWJ0aXRsZVNldHRpbmcuamF2YScsCl06CiAgICB0ID0gb3Blbihvcy5wYXRoLmpvaW4ocm9vdCwgcCksIGVuY29kaW5nPSd1dGYtOCcpLnJlYWQoKQogICAgbGVmdCA9IFtrIGZvciBrIGluIGJhZCBpZiBrIGluIHRdCiAgICBwcmludCgnVkVSSUZZJywgcC5zcGxpdCgnLycpWy0xXSwgJ09LJyBpZiBub3QgbGVmdCBlbHNlICdSRU1BSU5TOiAnICsgc3RyKGxlZnQp"
+            "KQo="
+          )).decode("utf-8")
+          open("/tmp/patch_font.py","w",encoding="utf-8").write(src)
+          PYEOF
+          python3 /tmp/patch_font.py "$GITHUB_WORKSPACE"
+          echo "=== remaining missing-symbol check ==="
+          grep -rn "SubtitleFontFile\|LibassFontFile.Face\|listFaces(\|.setFontFile(" \
+            app/src/main/java/com/fongmi/android/tv/player/ || echo "CLEAN: no missing symbols"
+
+      - name: Disable R8 stripping + keep MPV JNI callbacks
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -c "import base64;exec(base64.b64decode('aW1wb3J0IGJhc2U2NApnID0gImFwcC9idWlsZC5ncmFkbGUiCnMgPSBvcGVuKGcsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKQpuID0gMAppZiAibWluaWZ5RW5hYmxlZCA9IHRydWUiIGluIHM6CiAgICBzID0gcy5yZXBsYWNlKCJtaW5pZnlFbmFibGVkID0gdHJ1ZSIsICJtaW5pZnlFbmFibGVkID0gZmFsc2UiKTsgbiArPSAxCmlmICJzaHJpbmtSZXNvdXJjZXMgPSB0cnVlIiBpbiBzOgogICAgcyA9IHMucmVwbGFjZSgic2hyaW5rUmVzb3VyY2VzID0gdHJ1ZSIsICJzaHJpbmtSZXNvdXJjZXMgPSBmYWxzZSIpOyBuICs9IDEKb3BlbihnLCAidyIsIGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKHMpCnAgPSAiYXBwL3Byb2d1YXJkLXJ1bGVzLnBybyIKcnVsZXMgPSBiYXNlNjQuYjY0ZGVjb2RlKAogICAgIkNpTWdQVDA5SUVadmJtZE5hU0J5ZFc1MGFXMWxJRzF2WkhWc1pYTTZJR3RsWlhBZ1RWQldJRXBPU1NCallXeHNZbUZqYTNNZ1BUMDlDaTFyWldWd0lHTnNZWE56SUdsekxuaDVlaTV0Y0hZdUtpb2dleUFxT3lCOUNpMXJaV1Z3WTJ4aGMzTmxjM2RwZEdodFpXMWlaWEp1WVcxbGN5QmpiR0Z6Y3lBcUlIc0tJQ0FnSUc1aGRHbDJaU0E4YldWMGFHOWtjejQ3Q24wSyIKKS5kZWNvZGUoInV0Zi04IikKaWYgImlzLnh5ei5tcHYiIG5vdCBpbiBvcGVuKHAsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKToKICAgIG9wZW4ocCwgImEiLCBlbmNvZGluZz0idXRmLTgiKS53cml0ZShydWxlcykKcHJpbnQoIk9LOiBtaW5pZnkvc2hyaW5rIGRpc2FibGVkICglZCksIE1QViBrZWVwIHJ1bGVzIGFkZGVkIiAlIG4pCg==').decode('utf-8'))"
+          echo '=== gradle minify lines ==='
+          grep -n 'minifyEnabled\|shrinkResources' app/build.gradle
+          echo '=== keep rules tail ==='
+          tail -8 app/proguard-rules.pro
+
+      - name: Place custom Media3 AARs into app/libs
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p app/libs
+          cp -v /tmp/custom-aars/*.aar app/libs/
+          echo "app/libs AARs: $(find app/libs -name '*.aar' | wc -l)"
+
+      - name: Recreate gradle-wrapper.properties
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p gradle/wrapper
+          cat > gradle/wrapper/gradle-wrapper.properties <<'EOF'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https\://services.gradle.org/distributions/gradle-9.7.1-bin.zip
+          networkTimeout=10000
+          validateDistributionUrl=true
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          EOF
+          chmod +x gradlew
+
+      - name: Generate signing keystore and local.properties
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          printf "MIIKlAIBAzCCCj4GCSqGSIb3DQEHAaCCCi8EggorMIIKJzCCBa4GCSqGSIb3DQEHAaCCBZ8EggWbMIIFlzCCBZMGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFAuqtTw2AC9TS2mwTD3hvXoOsnJJAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQB1Xch0tzSb6aUp7dX9ss6wSCBNB/yEFTYGBcMNYc0TupGDjAoJk8JphryA4b0/CWUD7F+IAZynFJEEeCOJpdZ7uooqfI1axJRYhats9aBc4h0VXR6Bnm19xyIjSAq1e/PMbBNyhxwq1ed/eEDqFGePOmXN82wqK8lZzIdOQf+BBwFvR/b41kt402so6KbsUMBP2CuJLAb43nhxV1x2WEW5CUCT98AvQOIMZDEa+7mc+cNve9o6HsARw4Ok00C3qRXyAIYbkf87EVXMaIRl5qN84ARW0vCFpJwRW+3SAV9xTKS1Bt1uhBejJUsvBM2CcG23xYA26XYPe7lbJT31bjAnLc7yy6EZ01QNXj+985khoHGwMleVS5p6F9tdK037Mi1slr+bAGqatkySWMvqshYnptT0mpW5v1R4pz6Q+m++5qfI5WVlYWWGQxno8iv6xyVmjoR7csQ4+LXXWeiR/xScwW1vDLFrBLRED0Fj4S76vTXIhgRbGIATBIAQzCQ5vkV9p6UfAD87pnubFs5UNF46sRN03lfHbQ/4TLjtu707YKXX0iZt4rLGCpC9HunyBa+6R6/lq6m859MZCKL2VtDkyg2Kloub1NUw6q/6moWz6TgiqGbPYvGrBAcyohvdz9PzFO+KEzM+GptAmpQ6DYQqEfcQs+" \
+            "ZwFdxbM1dgLNuq52GK2/K5gAd2m4fNA03dyzkUz8Y0UN/DJmXFxJ5AjqU4nXJhHzM3pU92L3bPfWij4BdJ0XHA2Tnt0rBlsYJP69knHtA/CYxhoHcaqRZhBDoGDw9NsVoCLdtKnKW/fqKs1XBrXPVN9jmRU7fKsXNyWja+X7VYHSGfRGNLjsupXvmC0jMboghRcrFM7yh6CWB1V/Tc0knB9jQybJq5KjOEfg3oQD0kdKNTsON7BN2lMqCRxjnlCzEk10JDMCcYoZcrIxiGO38cGl2mdyu827oAr9wfbB9fX0zMD4kB0ovJRZh3vz3ijzfHfSQoASqkkG+3ImXCAP0X+YB2yPWM7h6VNkEwkhfpNP/+7rtatiekqh4ya3cV5qium6VwuzHCUQ2Ti15sA/g4LJF9/iIgaJ0j2S2gbQl+I8sk2P+AC7lEcRsqCtHJ8m3HbK9XcjsxFLC5psjZsfkuaY5lxvGww0dwwGRi1vcxabl4cuQ9ZHyYr9LD4rqm+//UYtefTOc7N1Vx73O0WVRnYHuXCkmmGYfjf7v6p9EjvfbORFOX0vyZxruyXDOAw78nkpdRPTA0OOQmYdI0kY58ndlOiaZH1ZDCMRM/78P4Be0KtIMlTjycDLd0ctSuixsJ3GQWjT5dmpqOhjf6jr5Nv+EzQ32P+30ZxQNDKS4IY3iqyYnWXVWyDNo3NuTU5gyrAvwZJa5pFzWJr4dFE4i6AmUG5rxBAlYVYdlQJEqGaQ607vXmVrdM/VLfvoLaamaM1rWyXIG0Jduc4h8ZMYloxoav4NnW1xNj1abgPaumYxMgN2tT/0q/VvQVsjot7VYuUflSu3FEMt/Vta6T5I0Jqee9JLRIaYsdAlLZvq0jYqN0OtcOS3mYwlbeRq9nYn6qmJ" \
+            "pseT+SXku1ZWa8zZ4B19MKrBcMJ6pm8qSz3qcNNiINnv0tKf/vGNEJy2+XkX17MtK73HH7g7F8FUUkaGRO3XgnEKxChP1Impj6eo/DFAMBsGCSqGSIb3DQEJFDEOHgwAZgBvAG4AZwBtAGkwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5NTE4MTAwNzg5NTCCBHEGCSqGSIb3DQEHBqCCBGIwggReAgEAMIIEVwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEFDTBZMDgGCSqGSIb3DQEFDDArBBSkjkcsusQ4mkm95Te9W6Y6DG8KjQICJxACASAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEP8GO4H/SJC2eOM72lts9/eAggPgUSbL6KA5MjvkJDdeBhS4awCvvYGoFTiXt2xZmo/oZaEjE1jrm+yhK8FJVkdjaY8btTkt0zjh0SPoL+KiyXOq7iDlVgLEthu8kdkdv5M87h7+Zh3IoCppWFk8uvTbx+nMGUnnAm8iWOd0Uuoy9YlEkjerVExqtVAfXwuWW398mLG0C4mT6SnLML2GWKDD9dLLe2ZA5yikNArCHW9kRbi0aMTCOfAC2z2i+vjYepcCdtSynVPIYtrhV9ytBeC1bs8det6ydFXH3gDISN5JVCUrN986yegIKj+jlk5TdsUqdDW/u54cslk1m3mcwusj35kTGawDLteWUEQStWELyi6ZN5IJFX+EvrZNfs2ehlJmULvRVtOqviHTs0CMarIc7XRB7ZS0U5tvgzmII5vb0ecw3nbFlrh6a7bTnE2xJNGq2X43LDIHrj9fptt4KEL6S4LUqrDJnBfpU92LJqfTZYEXbKQOcC0qA6Tm8jPWIF8wOwMgvh5S5oXxnqDXiiCBVx9d" \
+            "Hi1LtyHHM/YTQ9tci07S82Y1u8xGiKsiPmscz2yuBwQ02NNNvXnQJhJhrkIecNeaa94kPQWYWTbd1WKrGeXzqPMmlLWzrIut69Oe0KSXvu2tlo7cdgBAauUEycwS6Jkj6bs5goRRJ33fI6hCIkhkPib/vYi71gqdcQlTpy0wGidIjDtme0Gr9gtdQZFTamYthOBEO42du1yAT6IhCBb0kyXpgM0J7pqRmHAiw7PHd+0n+C9XWygUA4kIU1gTHuiHxU5NjOJ47VSbmmkHcQysWJtaHaBuaEs1/3gnWPl+uvEmYkKJI+4GnapYomotE4gK+DgnoL2j0KKplXXO3/WyxmfN0Vqcd6ApprmnCAhQguRCqHA2AphqDSQ8qQAAAKxk6QXxzVZ7NYE67eYc54/tHTv1SqAEK+gP/jYXw/ASOqsSbsgTxjOwsd3SdZEg2LKQWwfUW1dez3RIuqwbPOttzqc8y2/FhzfRaQ9v9zfcejXmVnoV6rhKAPeXNkqbnCM2UW3ajv8Vd5G+2kjHb83+c3XKC0THRnTXGYLlvRHoVo9rvGwEBXTFrkYRsSN9kSz85buTaTeFsZiPy6mqnPJiH/I/6SdrnPxQh1cnI51TsAzpJq7qRePxFF3kVQbWq60rfoGXcJTfDI5bTUqTYQYshPNAGAF8UQdxGm8EkZsBw0pOKg4KSbmvhsBjWTP7HWyM5IVMAKiscBPoLe5BFq2fAkrw3P4/ordzE0lFdL8DK+L7S8+bn6iv9wsDfgAtXKFWXKeYuxmsLmReIDSnGFlm3pASsnQP5+/klFTppVLvj6gwTTAxMA0GCWCGSAFlAwQCAQUABCBxv9R+y5zHflG+g/+iXpy/+Upihe8t3Fv8vPowGsL58AQUEaM9Xm1J7Uqtp1Ul" \
+            "PVyEN4vBZ+8CAicQ" \
+            | base64 -d > app/release.jks
+          keytool -list -keystore app/release.jks -storepass android123 2>&1 | head -5
+          cat > local.properties <<EOF
+          sdk.dir=$ANDROID_HOME
+          storeFile=release.jks
+          keyAlias=fongmi
+          storePassword=android123
+          keyPassword=android123
+          EOF
+          echo "local.properties written"
+
+      - name: Build APK from source
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          TASK="assemble${{ inputs.build_type }}"
+          echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE)"
+          ./gradlew "$TASK" --no-daemon --stacktrace || ./gradlew "$TASK" --no-daemon --stacktrace --refresh-dependencies
+
+      - name: Collect APKs
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p dist
+          find app/build/outputs -name '*.apk' -type f | while read f; do cp "$f" dist/; done
+          ls -lh dist/
+          sha256sum dist/*.apk | tee dist/SHA256SUMS.txt
+          test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "ERROR: no APK produced"; exit 1; }
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fongmi-${{ env.TV_VERSION }}-from-source
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create Release
+        if: ${{ inputs.create_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          TAG="from-source-${TV_VERSION}-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt \
+            --title "FongMi TV ${TV_VERSION} (built from source)" \
+            --notes "Auto-follow build from official FongMi/TV @ ${{ inputs.tv_ref }} (version \${TV_VERSION}, versionCode \${TV_CODE}) against custom Media3 AARs @ ${{ inputs.media_ref }}. Self-built with a FIXED keystore (repeatable builds). Runtime signer check patched to accept official-signed modules. Not byte-identical to the official APK." \
+            --repo "$GITHUB_REPOSITORY"
