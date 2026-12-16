@@ -1,11 +1,11 @@
-name: 编译 FongMi TV 5.9.3（AAR 缓存版）
+name: 编译 FongMi TV 5.8.9（AAR 缓存版）
 
 # 一键跟随 FongMi/TV 官方源码编译：
 #   - 阶段1：编译适配 FongMi 的定制 Media3，产出 20 个 lib-*-release.aar
 #   - 阶段2：用这些 AAR 编译 FongMi/TV 官方源码
 #
 # 跟随官方升级的方法：
-#   1) 点击 Run workflow。默认锁定 5.9.0（commit 16cc0d39），这是最后一个可用公开 Media3 编译的版本。
+#   1) 点击 Run workflow。默认锁定 5.8.9（commit 5bf18d6），这是参考项目验证过可完整编译的版本。
 #      5.9.3 依赖私有 Media3 类(AudioClipReader 等)，公开渠道无法编译。
 #   2) 版本号从 app/build.gradle 自动读取，Release 标签/标题自动带版本号。
 #   3) 如果官方更换 Media3 播放 API，前置检查会提示，需用 media_ref 指向匹配的新分支。
@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       tv_ref:
-        description: 'FongMi/TV 源码 ref（默认锁定 5.9.0 可编译版本）'
+        description: 'FongMi/TV 源码 ref（默认锁定 5.8.9 可编译版本）'
         required: true
-        default: '16cc0d394764075dbb94d6350796620c421f1ab1'
+        default: '5bf18d6ae8b0ccd9b753ef98f932838de2eb7254'
         type: string
       media_ref:
         description: '定制 Media3 分支（官方换播放 API 时才需改）'
@@ -84,7 +84,7 @@ jobs:
       - name: 拉取 FongMi TV 官方源码
         run: |
           REF="${{ inputs.tv_ref }}"
-          if [ -z "$REF" ]; then REF="16cc0d394764075dbb94d6350796620c421f1ab1"; fi
+          if [ -z "$REF" ]; then REF="5bf18d6ae8b0ccd9b753ef98f932838de2eb7254"; fi
           rm -rf /tmp/tv
           if [ ${#REF} -eq 40 ]; then
             echo "REF is a commit SHA, using full clone + checkout"
@@ -340,7 +340,7 @@ jobs:
           BT="${{ inputs.build_type }}"
           if [ -z "$BT" ]; then BT="Release"; fi
           TASK="assemble$BT"
-          echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE)"
+          echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE, source pinned 5.8.9)"
           set +e
           ./gradlew "$TASK" \
             -x verifyLeanbackReleaseMpvNative \
@@ -351,7 +351,7 @@ jobs:
           RC=${PIPESTATUS[0]}
           if [ "$RC" -ne 0 ]; then
             echo "===== ERROR LINES (annotations) ====="
-            grep -iE "error:|FAILED|What went wrong|Could not|Exception|Execution failed|FAILURE:" /tmp/apkbuild.log | tail -25 | while IFS= read -r line; do echo "::error::${line:0:400}"; done
+            grep -A4 -iE "error:|What went wrong|Execution failed" /tmp/apkbuild.log | tail -40 | while IFS= read -r line; do echo "::error::${line:0:400}"; done
           fi
           exit "$RC"
 
