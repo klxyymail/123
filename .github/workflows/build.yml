@@ -328,7 +328,7 @@ jobs:
           keytool -list -keystore app/release.jks -storepass 123456 2>&1 | head -6
           cat > local.properties <<EOF
           sdk.dir=$ANDROID_HOME
-          storeFile=app/release.jks
+          storeFile=release.jks
           storePassword=123456
           keyAlias=tv
           keyPassword=123456
