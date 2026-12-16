@@ -52,15 +52,15 @@ jobs:
       - name: 检出本仓库
         uses: actions/checkout@v4
 
-      - name: 缓存 Gradle 依赖
-        uses: actions/cache@v4
+      - name: 恢复 Gradle 依赖缓存
+        id: gradle-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.android/build-cache
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
+          key: gradle-${{ runner.os }}-v2
 
       - name: 配置 JDK 21
         uses: actions/setup-java@v4
@@ -111,12 +111,12 @@ jobs:
           echo ">>> If upstream bumped Media3/playback APIs, set media_ref to a matching fork. <<<"
 
       # ---------- 阶段1：定制 Media3 AAR ----------
-      - name: 缓存编译好的 Media3 AAR
+      - name: 恢复 Media3 AAR 缓存
         id: aar-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/custom-aars
-          key: media3-aars-${{ runner.os }}-${{ inputs.media_ref }}-v1
+          key: media3-aars-${{ runner.os }}-v2
 
       - name: 拉取含 TV 播放 API 的定制 Media3
         run: |
@@ -216,6 +216,23 @@ jobs:
             cp "$f" /tmp/custom-aars/
           done
           echo "AARs copied: $(ls /tmp/custom-aars/*.aar | wc -l)"
+
+      - name: 保存 Media3 AAR 缓存
+        if: steps.aar-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/custom-aars
+          key: media3-aars-${{ runner.os }}-v2
+
+      - name: 保存 Gradle 依赖缓存
+        if: steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.android/build-cache
+          key: gradle-${{ runner.os }}-v2
 
       - name: 组装源码到工作区
         run: |
