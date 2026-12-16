@@ -1,14 +1,14 @@
-name: Build FongMi TV 5.9.3 (cached AARs)
+name: 编译 FongMi TV 5.9.3（AAR 缓存版）
 
-# One-click build that follows the official FongMi/TV source:
-#   - Stage 1: compile a FongMi-compatible custom Media3 into the 20 lib-*-release.aar
-#   - Stage 2: compile the official FongMi/TV source against those AARs
+# 一键跟随 FongMi/TV 官方源码编译：
+#   - 阶段1：编译适配 FongMi 的定制 Media3，产出 20 个 lib-*-release.aar
+#   - 阶段2：用这些 AAR 编译 FongMi/TV 官方源码
 #
-# To follow an official upgrade:
-#   1)点击 Run workflow。默认 tv_ref=fongmi（官方分支 HEAD，升级后即为新版本）。
-#   2)版本号从 app/build.gradle 自动读取，Release tag/title 自动带版本号。
-#   3)如果官方换了 Media3 播放 API，前置检查会给出提示，需用 media_ref 指向匹配的新 fork。
-#   4)签名校验补丁带容错：上游改了那行代码也不会让构建失败，只会警告模块可能不兼容。
+# 跟随官方升级的方法：
+#   1) 点击 Run workflow。默认 tv_ref=fongmi（官方分支 HEAD，升级后即为新版本）。
+#   2) 版本号从 app/build.gradle 自动读取，Release 标签/标题自动带版本号。
+#   3) 如果官方更换 Media3 播放 API，前置检查会提示，需用 media_ref 指向匹配的新分支。
+#   4) 签名校验补丁带容错：上游改动该行代码也不会导致构建失败，只警告模块可能不兼容。
 
 on:
   push:
@@ -49,9 +49,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: 检出本仓库
+        uses: actions/checkout@v4
 
-      - name: Cache Gradle dependencies
+      - name: 缓存 Gradle 依赖
         uses: actions/cache@v4
         with:
           path: |
@@ -61,13 +62,13 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      - name: Set up JDK 21
+      - name: 配置 JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK packages
+      - name: 安装 Android SDK 组件
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
@@ -78,8 +79,8 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
           echo "sdk.dir=$ANDROID_HOME" > "$HOME/local.properties"
 
-      # ---------- Stage 2a (early): clone upstream TV source, detect version ----------
-      - name: Clone official FongMi TV source
+      # ---------- 阶段2a（提前）：拉取上游 TV 源码、检测版本 ----------
+      - name: 拉取 FongMi TV 官方源码
         run: |
           REF="${{ inputs.tv_ref }}"
           if [ -z "$REF" ]; then REF="fongmi"; fi
@@ -89,7 +90,7 @@ jobs:
           echo "TV commit: $(git -C /tmp/tv rev-parse HEAD)"
           git -C /tmp/tv log -1 --format='%ci %s'
 
-      - name: Detect version and check Media3 compatibility
+      - name: 检测版本并检查 Media3 兼容性
         run: |
           python3 - <<'PY'
           import re, os
@@ -109,15 +110,15 @@ jobs:
           echo "Media3 fork ref: ${{ inputs.media_ref }}"
           echo ">>> If upstream bumped Media3/playback APIs, set media_ref to a matching fork. <<<"
 
-      # ---------- Stage 1: custom Media3 AARs ----------
-      - name: Cache compiled Media3 AARs
+      # ---------- 阶段1：定制 Media3 AAR ----------
+      - name: 缓存编译好的 Media3 AAR
         id: aar-cache
         uses: actions/cache@v4
         with:
           path: /tmp/custom-aars
           key: media3-aars-${{ runner.os }}-${{ inputs.media_ref }}-v1
 
-      - name: Clone custom Media3 with TV playback APIs
+      - name: 拉取含 TV 播放 API 的定制 Media3
         run: |
           MREF="${{ inputs.media_ref }}"
           if [ -z "$MREF" ]; then MREF="release-1.11.0-fongmi"; fi
@@ -132,7 +133,7 @@ jobs:
             echo "OK $c"
           done
 
-      - name: Patch PlayerView.getVideoBounds
+      - name: 修补 PlayerView.getVideoBounds
         run: |
           python3 - <<'PY'
           import base64
@@ -156,7 +157,7 @@ jobs:
                   print('WARN: getVideoBounds anchor not found; build may fail if TV needs it')
           PY
 
-      - name: Replace MPVLib.java with full API matching runtime-mpv 1.1.2
+      - name: 替换 MPVLib.java 为匹配 runtime-mpv 1.1.2 的完整 API
         run: |
           MPV=/tmp/media/libraries/mpvplayer/src/main/java/is/xyz/mpv/MPVLib.java
           echo "Replacing $MPV ($(wc -l < "$MPV") lines) with full 40-method version"
@@ -186,7 +187,7 @@ jobs:
           grep -c 'public static' "$MPV"
           grep -n 'enqueueCommandLongResult\|openStream\|grabThumbnail\|eventCommand' "$MPV" | head -10
 
-      - name: Build custom Media3 AARs
+      - name: 编译定制 Media3 AAR
         run: |
           if [ -d /tmp/custom-aars ] && [ "$(ls /tmp/custom-aars/*.aar 2>/dev/null | wc -l)" -ge 15 ]; then
             echo "=== AAR cache HIT: $(ls /tmp/custom-aars/*.aar | wc -l) AARs, skip Media3 build ==="
@@ -216,7 +217,7 @@ jobs:
           done
           echo "AARs copied: $(ls /tmp/custom-aars/*.aar | wc -l)"
 
-      - name: Assemble source into workspace
+      - name: 组装源码到工作区
         run: |
           cd /tmp/tv
           rm -rf .git .github
@@ -224,7 +225,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           echo "Source files: $(find . -type f | wc -l)"
 
-      - name: Allow official-signed runtime modules (robust patch)
+      - name: 允许官方签名的运行时模块（容错补丁）
         run: |
           python3 - <<'PYX'
           import base64
@@ -237,7 +238,7 @@ jobs:
           exec(base64.b64decode(_d).decode('utf-8'))
           PYX
 
-      - name: Patch 5.9.0 font APIs for our Media3 fork
+      - name: 修补 5.9.0 字体 API 以适配 Media3 分支
         run: |
           cd "$GITHUB_WORKSPACE"
           python3 - <<'PYEOF'
@@ -259,7 +260,7 @@ jobs:
           grep -rn "SubtitleFontFile\|LibassFontFile.Face\|listFaces(\|.setFontFile(" \
             app/src/main/java/com/fongmi/android/tv/player/ || echo "CLEAN: no missing symbols"
 
-      - name: Disable R8 stripping + keep MPV JNI callbacks
+      - name: 关闭 R8 压缩并保留 MPV JNI 回调
         run: |
           cd "$GITHUB_WORKSPACE"
           python3 -c "import base64;exec(base64.b64decode('aW1wb3J0IGJhc2U2NApnID0gImFwcC9idWlsZC5ncmFkbGUiCnMgPSBvcGVuKGcsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKQpuID0gMAppZiAibWluaWZ5RW5hYmxlZCA9IHRydWUiIGluIHM6CiAgICBzID0gcy5yZXBsYWNlKCJtaW5pZnlFbmFibGVkID0gdHJ1ZSIsICJtaW5pZnlFbmFibGVkID0gZmFsc2UiKTsgbiArPSAxCmlmICJzaHJpbmtSZXNvdXJjZXMgPSB0cnVlIiBpbiBzOgogICAgcyA9IHMucmVwbGFjZSgic2hyaW5rUmVzb3VyY2VzID0gdHJ1ZSIsICJzaHJpbmtSZXNvdXJjZXMgPSBmYWxzZSIpOyBuICs9IDEKb3BlbihnLCAidyIsIGVuY29kaW5nPSJ1dGYtOCIpLndyaXRlKHMpCnAgPSAiYXBwL3Byb2d1YXJkLXJ1bGVzLnBybyIKcnVsZXMgPSBiYXNlNjQuYjY0ZGVjb2RlKAogICAgIkNpTWdQVDA5SUVadmJtZE5hU0J5ZFc1MGFXMWxJRzF2WkhWc1pYTTZJR3RsWlhBZ1RWQldJRXBPU1NCallXeHNZbUZqYTNNZ1BUMDlDaTFyWldWd0lHTnNZWE56SUdsekxuaDVlaTV0Y0hZdUtpb2dleUFxT3lCOUNpMXJaV1Z3WTJ4aGMzTmxjM2RwZEdodFpXMWlaWEp1WVcxbGN5QmpiR0Z6Y3lBcUlIc0tJQ0FnSUc1aGRHbDJaU0E4YldWMGFHOWtjejQ3Q24wSyIKKS5kZWNvZGUoInV0Zi04IikKaWYgImlzLnh5ei5tcHYiIG5vdCBpbiBvcGVuKHAsIGVuY29kaW5nPSJ1dGYtOCIpLnJlYWQoKToKICAgIG9wZW4ocCwgImEiLCBlbmNvZGluZz0idXRmLTgiKS53cml0ZShydWxlcykKcHJpbnQoIk9LOiBtaW5pZnkvc2hyaW5rIGRpc2FibGVkICglZCksIE1QViBrZWVwIHJ1bGVzIGFkZGVkIiAlIG4pCg==').decode('utf-8'))"
@@ -268,14 +269,14 @@ jobs:
           echo '=== keep rules tail ==='
           tail -8 app/proguard-rules.pro
 
-      - name: Place custom Media3 AARs into app/libs
+      - name: 放置定制 Media3 AAR 到 app/libs
         run: |
           cd "$GITHUB_WORKSPACE"
           mkdir -p app/libs
           cp -v /tmp/custom-aars/*.aar app/libs/
           echo "app/libs AARs: $(find app/libs -name '*.aar' | wc -l)"
 
-      - name: Recreate gradle-wrapper.properties
+      - name: 重建 gradle-wrapper.properties
         run: |
           cd "$GITHUB_WORKSPACE"
           mkdir -p gradle/wrapper
@@ -290,7 +291,7 @@ jobs:
           EOF
           chmod +x gradlew
 
-      - name: Generate signing keystore and local.properties
+      - name: 生成签名密钥库和 local.properties
         run: |
           cd "$GITHUB_WORKSPACE"
           printf "MIIKlAIBAzCCCj4GCSqGSIb3DQEHAaCCCi8EggorMIIKJzCCBa4GCSqGSIb3DQEHAaCCBZ8EggWbMIIFlzCCBZMGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUMMCsEFAuqtTw2AC9TS2mwTD3hvXoOsnJJAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQB1Xch0tzSb6aUp7dX9ss6wSCBNB/yEFTYGBcMNYc0TupGDjAoJk8JphryA4b0/CWUD7F+IAZynFJEEeCOJpdZ7uooqfI1axJRYhats9aBc4h0VXR6Bnm19xyIjSAq1e/PMbBNyhxwq1ed/eEDqFGePOmXN82wqK8lZzIdOQf+BBwFvR/b41kt402so6KbsUMBP2CuJLAb43nhxV1x2WEW5CUCT98AvQOIMZDEa+7mc+cNve9o6HsARw4Ok00C3qRXyAIYbkf87EVXMaIRl5qN84ARW0vCFpJwRW+3SAV9xTKS1Bt1uhBejJUsvBM2CcG23xYA26XYPe7lbJT31bjAnLc7yy6EZ01QNXj+985khoHGwMleVS5p6F9tdK037Mi1slr+bAGqatkySWMvqshYnptT0mpW5v1R4pz6Q+m++5qfI5WVlYWWGQxno8iv6xyVmjoR7csQ4+LXXWeiR/xScwW1vDLFrBLRED0Fj4S76vTXIhgRbGIATBIAQzCQ5vkV9p6UfAD87pnubFs5UNF46sRN03lfHbQ/4TLjtu707YKXX0iZt4rLGCpC9HunyBa+6R6/lq6m859MZCKL2VtDkyg2Kloub1NUw6q/6moWz6TgiqGbPYvGrBAcyohvdz9PzFO+KEzM+GptAmpQ6DYQqEfcQs+" \
@@ -309,7 +310,7 @@ jobs:
           EOF
           echo "local.properties written"
 
-      - name: Build APK from source
+      - name: 从源码编译 APK
         run: |
           cd "$GITHUB_WORKSPACE"
           BT="${{ inputs.build_type }}"
@@ -325,7 +326,7 @@ jobs:
           fi
           exit "$RC"
 
-      - name: Commit build log on failure
+      - name: 编译失败时提交日志
         if: failure()
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -337,7 +338,7 @@ jobs:
           git commit -m "chore: upload apk build log [skip ci]" || echo "nothing to commit"
           git push origin HEAD:main || echo "push failed"
 
-      - name: Collect APKs
+      - name: 收集 APK
         run: |
           cd "$GITHUB_WORKSPACE"
           mkdir -p dist
@@ -346,14 +347,14 @@ jobs:
           sha256sum dist/*.apk | tee dist/SHA256SUMS.txt
           test -n "$(ls dist/*.apk 2>/dev/null)" || { echo "ERROR: no APK produced"; exit 1; }
 
-      - name: Upload APK artifacts
+      - name: 上传 APK 构建产物
         uses: actions/upload-artifact@v4
         with:
           name: fongmi-${{ env.TV_VERSION }}-from-source
           path: dist/*
           if-no-files-found: error
 
-      - name: Create Release
+      - name: 创建 Release
         if: ${{ inputs.create_release == 'true' || github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
