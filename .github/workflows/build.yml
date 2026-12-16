@@ -341,6 +341,14 @@ jobs:
           if [ -z "$BT" ]; then BT="Release"; fi
           TASK="assemble$BT"
           echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE, source pinned 5.8.9)"
+          # 加大 Gradle 堆内存，避免 mergeDex 阶段 Java heap space
+          cat >> gradle.properties <<'GRADLEEOF'
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g -Dfile.encoding=UTF-8
+          org.gradle.daemon=false
+          GRADLEEOF
+          export GRADLE_OPTS="-Xmx6g"
+          export JAVA_TOOL_OPTIONS="-Xmx6g"
+          echo "=== gradle.properties tail ==="; tail -5 gradle.properties
           set +e
           ./gradlew "$TASK" \
             -x verifyLeanbackReleaseMpvNative \
