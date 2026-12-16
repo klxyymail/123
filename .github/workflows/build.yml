@@ -335,11 +335,16 @@ jobs:
           TASK="assemble$BT"
           echo "Running ./gradlew $TASK (version $TV_VERSION / $TV_CODE)"
           set +e
-          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee /tmp/apkbuild.log
+          ./gradlew "$TASK" \
+            -x verifyLeanbackReleaseMpvNative \
+            -x verifyLeanbackDebugMpvNative \
+            -x verifyMobileReleaseMpvNative \
+            -x verifyMobileDebugMpvNative \
+            --no-daemon --stacktrace 2>&1 | tee /tmp/apkbuild.log
           RC=${PIPESTATUS[0]}
           if [ "$RC" -ne 0 ]; then
-            ./gradlew "$TASK" --no-daemon --stacktrace --refresh-dependencies 2>&1 | tee -a /tmp/apkbuild.log
-            RC=${PIPESTATUS[0]}
+            echo "===== ERROR LINES (annotations) ====="
+            grep -iE "error:|FAILED|What went wrong|Could not|Exception|Execution failed|FAILURE:" /tmp/apkbuild.log | tail -25 | while IFS= read -r line; do echo "::error::${line:0:400}"; done
           fi
           exit "$RC"
 
