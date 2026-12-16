@@ -1,60 +1,60 @@
-  location: package androidx.media3.common
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/activity/PlaybackActivity.java:48: error: cannot find symbol
-import androidx.media3.ui.DiscMenuKeyDispatcher;
-                         ^
-  symbol:   class DiscMenuKeyDispatcher
-  location: package androidx.media3.ui
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/activity/PlaybackActivity.java:115: error: cannot find symbol
-    private final DiscMenuKeyDispatcher discMenuKeys = new DiscMenuKeyDispatcher();
-                  ^
-  symbol:   class DiscMenuKeyDispatcher
-  location: class PlaybackActivity
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/activity/PlaybackActivity.java:116: error: cannot find symbol
-    private final PlaybackCompletion playbackCompletion = new PlaybackCompletion();
-                  ^
-  symbol:   class PlaybackCompletion
-  location: class PlaybackActivity
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/subtitle/ExternalFont.java:10: error: cannot find symbol
-import androidx.media3.common.util.AndroidFontConfig;
-                                  ^
-  symbol:   class AndroidFontConfig
-  location: package androidx.media3.common.util
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/dialog/PlaybackContentPanel.java:20: error: cannot find symbol
-import androidx.media3.common.util.TrackSelectionMatcher;
-                                  ^
-  symbol:   class TrackSelectionMatcher
-  location: package androidx.media3.common.util
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/dialog/SubtitleSettingPanel.java:13: error: cannot find symbol
-import androidx.media3.common.util.TrackSelectionMatcher;
-                                  ^
-  symbol:   class TrackSelectionMatcher
-  location: package androidx.media3.common.util
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/audio/AudioTranslationProbe.java:8: error: cannot find symbol
-import androidx.media3.common.audio.TimedPcmBuffer;
-                                   ^
-  symbol:   class TimedPcmBuffer
-  location: package androidx.media3.common.audio
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/audio/AudioTranslationProbe.java:99: error: cannot find symbol
-    private Result awaitTranslation(RealtimeAudioTranslation current, TimedPcmBuffer buffer, byte[] sample, long startNanos, boolean completeSample) throws InterruptedException {
-                                                                      ^
-  symbol:   class TimedPcmBuffer
-  location: class AudioTranslationProbe
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/audio/AudioTranslationProbe.java:138: error: cannot find symbol
-    private static int queueSample(TimedPcmBuffer buffer, byte[] sample, long positionUs, long durationUs, int queued) {
-                                   ^
-  symbol:   class TimedPcmBuffer
-  location: class AudioTranslationProbe
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/mpv/MpvPlayerEngine.java:16: error: package androidx.media3.common.text.SubtitleSelection does not exist
-import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
-                                                    ^
-/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/mpv/MpvPlayerEngine.java:18: error: cannot find symbol
-import androidx.media3.common.audio.BufferedPlaybackPcmCapture;
-                                   ^
-  symbol:   class BufferedPlaybackPcmCapture
-  location: package androidx.media3.common.audio
+	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+	at org.gradle.execution.plan.DefaultNodeExecutor.executeLocalTaskNode(DefaultNodeExecutor.java:55)
+	at org.gradle.execution.plan.DefaultNodeExecutor.execute(DefaultNodeExecutor.java:34)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:355)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:343)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:339)
+	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:84)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:339)
+	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:328)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:65)
+	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:47)
+Caused by: org.gradle.api.internal.tasks.compile.CompilationFailedException: Compilation failed; see the compiler output below.
 warning: unknown enum constant When.MAYBE
   reason: class file for javax.annotation.meta.When not found
-100 errors
+Note: [1] Wrote GeneratedAppGlideModule with: [com.bumptech.glide.integration.okhttp3.OkHttpLibraryGlideModule, com.bumptech.glide.integration.avif.AvifGlideModule]
+warning: unknown enum constant When.MAYBE
+  reason: class file for javax.annotation.meta.When not found
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/PlayerManager.java:31: error: cannot find symbol
+import androidx.media3.mpvplayer.MpvPlayer.AudioPassthroughChange;
+                                          ^
+  symbol:   class AudioPassthroughChange
+  location: class MpvPlayer
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/TimeshiftPlayback.java:5: error: cannot find symbol
+import androidx.media3.common.TimeshiftTimeline;
+                             ^
+  symbol:   class TimeshiftTimeline
+  location: package androidx.media3.common
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/PlayerManager.java:464: error: cannot find symbol
+    public AudioPassthroughChange getAudioPassThroughChange(@Nullable Player source) {
+           ^
+  symbol:   class AudioPassthroughChange
+  location: class PlayerManager
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/TimeshiftPlayback.java:31: error: cannot find symbol
+    private final TimeshiftTimeline timeline;
+                  ^
+  symbol:   class TimeshiftTimeline
+  location: class TimeshiftPlayback
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/ui/dialog/AudioSettingPanel.java:16: error: cannot find symbol
+import androidx.media3.mpvplayer.MpvPlayer.AudioPassthroughChange;
+                                          ^
+  symbol:   class AudioPassthroughChange
+  location: class MpvPlayer
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/exo/ExoPlayerSession.java:29: error: cannot find symbol
+import androidx.media3.exoplayer.trackselection.PreloadAudioTrackSelection;
+                                               ^
+  symbol:   class PreloadAudioTrackSelection
+  location: package androidx.media3.exoplayer.trackselection
+/home/runner/work/123/123/app/src/main/java/com/fongmi/android/tv/player/exo/ExoPlayerSession.java:64: error: cannot find symbol
+    private final PreloadAudioTrackSelection preloadAudioSelection = new PreloadAudioTrackSelection();
+                  ^
+  symbol:   class PreloadAudioTrackSelection
+  location: class ExoPlayerSession
+warning: unknown enum constant When.MAYBE
+  reason: class file for javax.annotation.meta.When not found
+7 errors
 3 warnings
 	at org.gradle.api.internal.tasks.compile.JdkJavaCompiler.execute(JdkJavaCompiler.java:88)
 	at org.gradle.api.internal.tasks.compile.JdkJavaCompiler.execute(JdkJavaCompiler.java:49)
@@ -195,6 +195,6 @@ warning: unknown enum constant When.MAYBE
 	... 30 more
 
 
-BUILD FAILED in 2m 48s
-87 actionable tasks: 86 executed, 1 from cache
+BUILD FAILED in 3m 5s
+49 actionable tasks: 49 executed
 Configuration cache entry stored.
