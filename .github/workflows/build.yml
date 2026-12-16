@@ -5,7 +5,8 @@ name: 编译 FongMi TV 5.9.3（AAR 缓存版）
 #   - 阶段2：用这些 AAR 编译 FongMi/TV 官方源码
 #
 # 跟随官方升级的方法：
-#   1) 点击 Run workflow。默认 tv_ref=fongmi（官方分支 HEAD，升级后即为新版本）。
+#   1) 点击 Run workflow。默认锁定 5.9.0（commit 16cc0d39），这是最后一个可用公开 Media3 编译的版本。
+#      5.9.3 依赖私有 Media3 类(AudioClipReader 等)，公开渠道无法编译。
 #   2) 版本号从 app/build.gradle 自动读取，Release 标签/标题自动带版本号。
 #   3) 如果官方更换 Media3 播放 API，前置检查会提示，需用 media_ref 指向匹配的新分支。
 #   4) 签名校验补丁带容错：上游改动该行代码也不会导致构建失败，只警告模块可能不兼容。
@@ -16,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       tv_ref:
-        description: 'FongMi/TV 源码 ref（分支/tag/commit，默认 fongmi=官方最新）'
+        description: 'FongMi/TV 源码 ref（默认锁定 5.9.0 可编译版本）'
         required: true
-        default: 'fongmi'
+        default: '16cc0d394764075dbb94d6350796620c421f1ab1'
         type: string
       media_ref:
         description: '定制 Media3 分支（官方换播放 API 时才需改）'
@@ -83,9 +84,15 @@ jobs:
       - name: 拉取 FongMi TV 官方源码
         run: |
           REF="${{ inputs.tv_ref }}"
-          if [ -z "$REF" ]; then REF="fongmi"; fi
-          git clone --depth 1 --branch "$REF" https://github.com/FongMi/TV.git /tmp/tv 2>/dev/null \
-            || { git clone --filter=blob:none https://github.com/FongMi/TV.git /tmp/tv && git -C /tmp/tv checkout "$REF"; }
+          if [ -z "$REF" ]; then REF="16cc0d394764075dbb94d6350796620c421f1ab1"; fi
+          rm -rf /tmp/tv
+          if [ ${#REF} -eq 40 ]; then
+            echo "REF is a commit SHA, using full clone + checkout"
+            git clone --filter=blob:none https://github.com/FongMi/TV.git /tmp/tv
+            git -C /tmp/tv checkout "$REF"
+          else
+            git clone --depth 1 --branch "$REF" https://github.com/FongMi/TV.git /tmp/tv
+          fi
           echo "TV ref: $REF"
           echo "TV commit: $(git -C /tmp/tv rev-parse HEAD)"
           git -C /tmp/tv log -1 --format='%ci %s'
